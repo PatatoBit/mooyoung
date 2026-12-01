@@ -7,6 +7,20 @@ import {
 
 const mockFetch = vi.fn();
 
+const metaError500Code1 = () =>
+  new Response(
+    JSON.stringify({
+      error: {
+        code: 1,
+        message:
+          "Please reduce the amount of data you're asking for, then retry your request",
+      },
+    }),
+    { status: 500 },
+  );
+
+const instantDelay = () => Promise.resolve();
+
 beforeEach(() => {
   vi.stubGlobal("fetch", mockFetch);
 });
@@ -123,10 +137,77 @@ describe("sendMooyoungSavedReply", () => {
     expect(secondBody.reply_to).toBeUndefined();
   });
 
-  it("logs failure without throwing when send fails", async () => {
-    mockFetch.mockResolvedValueOnce(
-      new Response("error", { status: 500 }),
+  it("retries without reply_to on HTTP 500 then succeeds", async () => {
+    mockFetch
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await sendMooyoungSavedReply({
+      recipientIgId: "bot-ig-3",
+      senderIgsid: "s2",
+      messageId: "m2",
+      accessToken: "tok",
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(
+      (mockFetch.mock.calls[0][1] as RequestInit).body as string,
     );
+    const secondBody = JSON.parse(
+      (mockFetch.mock.calls[1][1] as RequestInit).body as string,
+    );
+    expect(firstBody.reply_to).toEqual({ mid: "m2" });
+    expect(secondBody.reply_to).toBeUndefined();
+    const sentLog = logSpy.mock.calls.find(
+      (c) =>
+        typeof c[0] === "string" && c[0].includes('"msg":"mooyoung_reply_sent"'),
+    );
+    expect(sentLog).toBeDefined();
+    logSpy.mockRestore();
+  });
+
+  it("backs off and succeeds on delayed retry after 500 code 1 persists", async () => {
+    const delaySpy = vi.fn(async (ms: number) => {
+      void ms;
+    });
+    mockFetch
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await sendMooyoungSavedReply({
+      recipientIgId: "bot-ig-4",
+      senderIgsid: "s3",
+      messageId: "m3",
+      accessToken: "tok",
+      delayMs: delaySpy,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+    expect(delaySpy).toHaveBeenCalledTimes(2);
+    expect(delaySpy.mock.calls.map((c) => c[0])).toEqual([250, 500]);
+    for (const call of mockFetch.mock.calls.slice(1)) {
+      const body = JSON.parse((call[1] as RequestInit).body as string);
+      expect(body.reply_to).toBeUndefined();
+    }
+    const sentLog = logSpy.mock.calls.find(
+      (c) =>
+        typeof c[0] === "string" && c[0].includes('"msg":"mooyoung_reply_sent"'),
+    );
+    expect(sentLog).toBeDefined();
+    logSpy.mockRestore();
+  });
+
+  it("logs failure once without throwing when all retries are exhausted", async () => {
+    mockFetch
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(metaError500Code1())
+      .mockResolvedValueOnce(metaError500Code1());
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(
@@ -135,15 +216,17 @@ describe("sendMooyoungSavedReply", () => {
         senderIgsid: "s",
         messageId: "m",
         accessToken: "tok",
+        delayMs: instantDelay,
       }),
     ).resolves.toBeUndefined();
 
-    const failLog = errSpy.mock.calls.find(
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+    const failLogs = errSpy.mock.calls.filter(
       (c) =>
         typeof c[0] === "string" &&
         c[0].includes('"msg":"mooyoung_reply_failed"'),
     );
-    expect(failLog).toBeDefined();
+    expect(failLogs).toHaveLength(1);
     errSpy.mockRestore();
   });
 
