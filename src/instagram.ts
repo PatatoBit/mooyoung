@@ -3,12 +3,30 @@ export const DEFAULT_INSTAGRAM_GRAPH_BASE_URL =
 
 export const MOOYOUNG_SAVED_REPLY_TEXT = "เซฟให้แล้วงับ";
 
+const SAVED_REPLY_BACKOFF_MS = [250, 500, 1000] as const;
+
 export interface SendMooyoungSavedReplyParams {
   recipientIgId: string;
   senderIgsid: string;
   messageId?: string;
   accessToken: string;
   graphBaseUrl?: string;
+  /** Injectable for tests; defaults to setTimeout-based delay. */
+  delayMs?: (ms: number) => Promise<void>;
+}
+
+function parseGraphErrorCode(body: string): number | null {
+  try {
+    const data = JSON.parse(body) as { error?: { code?: number } };
+    const code = data.error?.code;
+    return typeof code === "number" ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+function shouldUseBackoffRetry(status: number, errorCode: number | null): boolean {
+  return status >= 500 || errorCode === 1;
 }
 
 export async function sendMooyoungSavedReply(
@@ -20,6 +38,7 @@ export async function sendMooyoungSavedReply(
     messageId,
     accessToken,
     graphBaseUrl,
+    delayMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = params;
 
   if (!accessToken?.trim() || !recipientIgId?.trim()) {
@@ -61,56 +80,67 @@ export async function sendMooyoungSavedReply(
       body,
     });
 
+  const logSent = () => {
+    console.log(
+      JSON.stringify({
+        level: "info",
+        msg: "mooyoung_reply_sent",
+        recipient_ig_id: recipientIgId,
+        sender_igsid: senderIgsid,
+        message_id: messageId ?? null,
+      }),
+    );
+  };
+
+  const logFailed = (status: number | null, body: string, err?: string) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        msg: "mooyoung_reply_failed",
+        recipient_ig_id: recipientIgId,
+        sender_igsid: senderIgsid,
+        message_id: messageId ?? null,
+        ...(status !== null ? { status, body: body.slice(0, 500) } : { err }),
+      }),
+    );
+  };
+
   try {
     const hasMid =
       typeof messageId === "string" && messageId.trim().length > 0;
     let response = await post(buildBody(hasMid));
 
-    if (
-      !response.ok &&
-      hasMid &&
-      response.status >= 400 &&
-      response.status < 500
-    ) {
+    if (!response.ok && hasMid) {
       response = await post(buildBody(false));
     }
 
     if (response.ok) {
-      console.log(
-        JSON.stringify({
-          level: "info",
-          msg: "mooyoung_reply_sent",
-          recipient_ig_id: recipientIgId,
-          sender_igsid: senderIgsid,
-          message_id: messageId ?? null,
-        }),
-      );
+      logSent();
       return;
     }
 
-    const errBody = await response.text();
-    console.error(
-      JSON.stringify({
-        level: "error",
-        msg: "mooyoung_reply_failed",
-        recipient_ig_id: recipientIgId,
-        sender_igsid: senderIgsid,
-        message_id: messageId ?? null,
-        status: response.status,
-        body: errBody.slice(0, 500),
-      }),
-    );
+    let errBody = await response.text();
+    let status = response.status;
+    let errorCode = parseGraphErrorCode(errBody);
+    const bodyWithoutReply = buildBody(false);
+
+    if (shouldUseBackoffRetry(status, errorCode)) {
+      for (const waitMs of SAVED_REPLY_BACKOFF_MS) {
+        await delayMs(waitMs);
+        response = await post(bodyWithoutReply);
+        if (response.ok) {
+          logSent();
+          return;
+        }
+        errBody = await response.text();
+        status = response.status;
+        errorCode = parseGraphErrorCode(errBody);
+      }
+    }
+
+    logFailed(status, errBody);
   } catch (err) {
-    console.error(
-      JSON.stringify({
-        level: "error",
-        msg: "mooyoung_reply_failed",
-        recipient_ig_id: recipientIgId,
-        sender_igsid: senderIgsid,
-        message_id: messageId ?? null,
-        err: String(err),
-      }),
-    );
+    logFailed(null, "", String(err));
   }
 }
 
