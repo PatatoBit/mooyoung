@@ -64,6 +64,21 @@ export async function geocodePlaceName(
   }
 }
 
+export async function geocodeTripDestination(
+  name: string,
+  region?: string | null,
+  country?: string | null,
+): Promise<LatLng | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const q = [name, region, country].filter(Boolean).join(", ");
+    return await nominatimLookup(q, controller.signal);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function isBangkokLatLng(lat: number, lng: number): boolean {
   return lat > 13 && lat < 15 && lng > 99.5 && lng < 101.5;
 }

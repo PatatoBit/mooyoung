@@ -1,21 +1,28 @@
 import {
   deleteFood,
   deletePlace,
+  deleteTrip,
   getFood,
   getInbox,
   getPlace,
+  getTrip,
   listFoods,
   getInboxPollMeta,
   listInbox,
   listPlaces,
+  listTrips,
   patchFood,
   patchPlace,
+  patchTrip,
   insertFood,
   insertPlace,
+  insertTrip,
   updateInboxEvent,
   type FoodRow,
   type PlaceRow,
+  type TripRow,
 } from "./db";
+import { groupTripsByCountryRegion } from "./trips";
 import type { Env } from "./env";
 import { bangkokDateYmd } from "./env";
 import { reprocessInboxEvent } from "./pipeline";
@@ -134,6 +141,61 @@ export async function handleApi(request: Request, env: Env): Promise<Response | 
     }
   }
 
+  if (path === "/api/trips/grouped" && request.method === "GET") {
+    const trips = await listTrips(env.DB);
+    return json(groupTripsByCountryRegion(trips));
+  }
+
+  if (path === "/api/trips") {
+    if (request.method === "GET") {
+      const trips = await listTrips(env.DB);
+      return json(trips);
+    }
+    if (request.method === "POST") {
+      const body = await readJson<Partial<TripRow>>(request);
+      if (!body?.name?.trim()) {
+        return badRequest("name is required");
+      }
+      const id = await insertTrip(env.DB, {
+        name: body.name.trim(),
+        country: body.country ?? null,
+        region: body.region ?? null,
+        notes: body.notes ?? null,
+        source_url: body.source_url ?? null,
+        image_url: body.image_url ?? null,
+        lat: body.lat ?? null,
+        lng: body.lng ?? null,
+        status: body.status === "visited" ? "visited" : "want_to_go",
+        added_by: body.added_by === "Miyu" ? "Miyu" : body.added_by === "Pat" ? "Pat" : null,
+        added_date: body.added_date ?? bangkokDateYmd(),
+        visit_date: body.visit_date ?? null,
+        visit_notes: body.visit_notes ?? null,
+      });
+      const trip = await getTrip(env.DB, id);
+      return json(trip, 201);
+    }
+  }
+
+  const tripMatch = path.match(/^\/api\/trips\/(\d+)$/);
+  if (tripMatch) {
+    const id = Number(tripMatch[1]);
+    if (request.method === "PATCH") {
+      const body = await readJson<Record<string, unknown>>(request);
+      if (!body) {
+        return badRequest("invalid json");
+      }
+      const updated = await patchTrip(env.DB, id, body);
+      if (!updated) {
+        return json({ error: "not found" }, 404);
+      }
+      return json(updated);
+    }
+    if (request.method === "DELETE") {
+      const ok = await deleteTrip(env.DB, id);
+      return ok ? json({ ok: true }) : json({ error: "not found" }, 404);
+    }
+  }
+
   if (path === "/api/foods") {
     if (request.method === "GET") {
       const foods = await listFoods(env.DB);
@@ -207,6 +269,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response | 
       reprocess?: boolean;
       promote_place?: Record<string, unknown>;
       promote_food?: Record<string, unknown>;
+      promote_trip?: Record<string, unknown>;
     }>(request);
     if (!body) {
       return badRequest("invalid json");
@@ -267,6 +330,26 @@ export async function handleApi(request: Request, env: Env): Promise<Response | 
           added_by: row.added_by,
           added_date: bangkokDateYmd(),
           notes: (f.notes as string) ?? row.text,
+        });
+      }
+      await updateInboxEvent(env.DB, id, { result_status: "added" });
+    } else if (body.promote_trip && typeof body.promote_trip === "object") {
+      const t = body.promote_trip;
+      if (typeof t.name === "string" && t.name.trim()) {
+        await insertTrip(env.DB, {
+          name: t.name.trim(),
+          country: (t.country as string) ?? null,
+          region: (t.region as string) ?? null,
+          notes: (t.notes as string) ?? row.text,
+          source_url: inboxSourceUrl,
+          image_url: null,
+          lat: typeof t.lat === "number" ? t.lat : null,
+          lng: typeof t.lng === "number" ? t.lng : null,
+          status: "want_to_go",
+          added_by: row.added_by,
+          added_date: bangkokDateYmd(),
+          visit_date: null,
+          visit_notes: null,
         });
       }
       await updateInboxEvent(env.DB, id, { result_status: "added" });

@@ -3,14 +3,20 @@ import { runExtraction } from "./ai";
 import {
   findFoodByName,
   findPlaceByName,
+  findTripByName,
   insertFood,
   insertInboxIfNew,
   insertPlace,
+  insertTrip,
   updateInboxEvent,
 } from "./db";
 import type { AddedBy, InboxResultStatus } from "./db";
 import { bangkokDateYmd, type Env, usernameToAddedBy } from "./env";
-import { buildGoogleMapsSearchUrl, geocodePlaceName } from "./geocode";
+import {
+  buildGoogleMapsSearchUrl,
+  geocodePlaceName,
+  geocodeTripDestination,
+} from "./geocode";
 import { forwardEvent } from "./forward";
 import { sendMooyoungSavedReply } from "./instagram";
 import type { NormalizedMessageEvent } from "./types";
@@ -177,6 +183,12 @@ async function runInboxExtraction(
       );
     }
 
+    if (extraction.kind === "trip" && extraction.trip?.name) {
+      outcomes.push(
+        await persistTrip(env, extraction.trip, addedBy, sourceUrl),
+      );
+    }
+
     if (outcomes.includes("added")) {
       resultStatus = "added";
     } else if (outcomes.includes("duplicate")) {
@@ -284,6 +296,55 @@ async function persistPlace(
     visit_rating: null,
     visit_notes: null,
     notes: place.notes ?? null,
+  });
+
+  return "added";
+}
+
+async function persistTrip(
+  env: Env,
+  trip: NonNullable<ExtractionResult["trip"]>,
+  addedBy: AddedBy,
+  sourceUrl?: string,
+): Promise<InboxResultStatus> {
+  const name = trip.name!.trim();
+  const existing = await findTripByName(env.DB, name);
+  if (existing) {
+    return "duplicate";
+  }
+
+  let lat: number | null = null;
+  let lng: number | null = null;
+  if (
+    typeof trip.lat === "number" &&
+    typeof trip.lng === "number" &&
+    Number.isFinite(trip.lat) &&
+    Number.isFinite(trip.lng)
+  ) {
+    lat = trip.lat;
+    lng = trip.lng;
+  } else {
+    const geo = await geocodeTripDestination(name, trip.region, trip.country);
+    if (geo) {
+      lat = geo.lat;
+      lng = geo.lng;
+    }
+  }
+
+  await insertTrip(env.DB, {
+    name,
+    country: trip.country ?? null,
+    region: trip.region ?? null,
+    notes: trip.notes ?? null,
+    source_url: sourceUrl ?? null,
+    image_url: null,
+    lat,
+    lng,
+    status: "want_to_go",
+    added_by: addedBy,
+    added_date: bangkokDateYmd(),
+    visit_date: null,
+    visit_notes: null,
   });
 
   return "added";

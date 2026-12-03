@@ -189,4 +189,51 @@ describe("webhook pipeline", () => {
       .first<{ name: string }>();
     expect(food?.name).toContain("มาม่าต้มยำ");
   });
+
+  it("adds a trip destination from extraction", async () => {
+    vi.stubGlobal("fetch", mockFetch.mockResolvedValue(new Response("[]")));
+    const fullEnv = env as unknown as Env;
+    fullEnv.AI = {
+      run: vi.fn().mockResolvedValue({
+        response: JSON.stringify({
+          kind: "trip",
+          trip: {
+            name: "Shirakawa-go Village",
+            country: "Japan",
+            region: "Gifu",
+            notes: "Winter light-up",
+          },
+        }),
+      }),
+    } as unknown as Ai;
+
+    const event = {
+      message_id: "mid-pipeline-trip-1",
+      sender_id: "s-trip",
+      sender_username: "patato.jpeg",
+      sent_at: new Date().toISOString(),
+      text: "save this travel spot",
+      reels: [{ url: "https://www.instagram.com/reel/TRIPSAVE1/" }],
+      attachments: [],
+    };
+
+    await processNormalizedEvent(fullEnv, event);
+
+    const inbox = await fullEnv.DB.prepare(
+      `SELECT result_status, extraction_json FROM inbox_events WHERE message_id = ?`,
+    )
+      .bind(event.message_id)
+      .first<{ result_status: string; extraction_json: string }>();
+    expect(inbox?.result_status).toBe("added");
+    expect(inbox?.extraction_json).toContain("Shirakawa-go");
+
+    const trip = await fullEnv.DB.prepare(
+      `SELECT name, country, region FROM trips WHERE source_url = ?`,
+    )
+      .bind(event.reels[0].url)
+      .first<{ name: string; country: string; region: string }>();
+    expect(trip?.name).toBe("Shirakawa-go Village");
+    expect(trip?.country).toBe("Japan");
+    expect(trip?.region).toBe("Gifu");
+  });
 });

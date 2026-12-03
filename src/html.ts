@@ -201,7 +201,8 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
     .filters input[type="search"] { flex: 1 1 180px; min-width: 160px; }
 
     /* Map */
-    #map {
+    #map,
+    #trips-map {
       height: 280px;
       border-radius: var(--radius-l);
       border: 1px solid var(--line);
@@ -209,6 +210,41 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       overflow: hidden;
       background: #f5f5f5;
     }
+    @media (max-width: 720px) {
+      #trips-map { height: 220px; }
+    }
+    .trip-country {
+      margin-bottom: 28px;
+    }
+    .trip-country-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 10px;
+      border-bottom: 2px solid var(--line-strong);
+      margin-bottom: 8px;
+    }
+    .trip-country-head h2 {
+      margin: 0;
+      font-size: 17px;
+      line-height: 22px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .trip-region {
+      margin: 14px 0 0;
+      padding-left: 2px;
+    }
+    .trip-region-head {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 600;
+      color: var(--muted);
+      margin: 0 0 6px;
+    }
+    .trip-row.is-focusable { cursor: pointer; }
+    .trip-row.is-focusable:hover .name { color: var(--accent); }
     .off-map {
       font-size: 14px;
       line-height: 20px;
@@ -622,6 +658,7 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
     <nav class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="places" type="button">Places<span class="tab-count" id="tab-places-count"></span></button>
       <button class="tab-btn" data-tab="foods" type="button">Foods<span class="tab-count" id="tab-foods-count"></span></button>
+      <button class="tab-btn" data-tab="trips" type="button">Trips<span class="tab-count" id="tab-trips-count"></span></button>
       <button class="tab-btn" data-tab="inbox" type="button" id="tab-inbox">Inbox<span class="tab-count" id="tab-inbox-count"></span></button>
     </nav>
 
@@ -673,6 +710,16 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       </div>
     </section>
 
+    <section id="panel-trips" class="panel">
+      <div class="filters" id="trip-filters"></div>
+      <div id="trips-map"></div>
+      <p class="off-map" id="trips-map-note"></p>
+      <div id="trips-grouped"></div>
+      <div class="toolbar">
+        <button class="btn btn-primary" type="button" id="add-trip-btn">Add destination</button>
+      </div>
+    </section>
+
     <section id="panel-inbox" class="panel">
       <div id="inbox-list"></div>
     </section>
@@ -695,7 +742,11 @@ ${APP_SCRIPT}
 }
 
 const APP_SCRIPT = `
-const state = { places: [], foods: [], inbox: [], map: null, markers: [], statsOpen: false, filtersBuilt: false };
+const state = {
+  places: [], foods: [], trips: [], tripsGrouped: [], inbox: [],
+  map: null, markers: [], tripsMap: null, tripMarkers: [], tripMarkerById: {},
+  statsOpen: false, filtersBuilt: false, tripFiltersBuilt: false
+};
 const PROCESSING_STALE_MS = 5 * 60 * 1000;
 let pollTimer = null;
 let pollFingerprint = '';
@@ -723,6 +774,7 @@ function inboxFingerprint(meta) {
     meta?.processing_count ?? 0,
     meta?.place_count ?? 0,
     meta?.food_count ?? 0,
+    meta?.trip_count ?? 0,
     meta?.needs_review_count ?? 0,
   ].join(':');
 }
@@ -735,6 +787,12 @@ function activateTab(tab) {
     p.classList.toggle('active', p.id === 'panel-' + tab);
   });
   if (tab === 'places' && state.map) setTimeout(() => state.map.invalidateSize(), 80);
+  if (tab === 'trips' && state.tripsMap) {
+    setTimeout(() => {
+      state.tripsMap.invalidateSize();
+      renderTripsMap(filteredTrips());
+    }, 80);
+  }
 }
 
 function renderProcessingBanner() {
@@ -839,6 +897,7 @@ function renderStats() {
   document.getElementById('brand-meta').textContent = state.places.length + ' places';
   document.getElementById('tab-places-count').textContent = String(state.places.length || '');
   document.getElementById('tab-foods-count').textContent = String(state.foods.length || '');
+  document.getElementById('tab-trips-count').textContent = String(state.trips.length || '');
   document.getElementById('tab-inbox-count').textContent = review ? String(review) : String(state.inbox.length || '');
   document.getElementById('tab-inbox').classList.toggle('has-alert', review > 0);
 
@@ -848,6 +907,7 @@ function renderStats() {
     '<div class="stat-line"><span>Want to go</span><strong>' + want + '</strong></div>' +
     '<div class="stat-line"><span>Visited</span><strong>' + visited + '</strong></div>' +
     '<div class="stat-line"><span>Foods</span><strong>' + state.foods.length + '</strong></div>' +
+    '<div class="stat-line"><span>Trips</span><strong>' + state.trips.length + '</strong></div>' +
     '<div class="stat-line"><span>Tried</span><strong>' + tried + '</strong></div>' +
     (review ? '<div class="stat-line"><span>Needs review</span><strong>' + review + '</strong></div>' : '');
 }
@@ -1038,6 +1098,152 @@ function renderFoods() {
   wireThumbImages(triedEl);
 }
 
+function buildTripFilters() {
+  const countries = [...new Set(state.trips.map(t => t.country).filter(Boolean))].sort();
+  const el = document.getElementById('trip-filters');
+  el.innerHTML =
+    '<input type="search" id="tf-search" placeholder="Search destinations" />' +
+    '<select id="tf-country"><option value="">All countries</option>' +
+    countries.map(c => '<option>' + esc(c) + '</option>').join('') + '</select>';
+  ['tf-search', 'tf-country'].forEach(id => {
+    document.getElementById(id).addEventListener('input', renderTrips);
+    document.getElementById(id).addEventListener('change', renderTrips);
+  });
+}
+
+function filteredTrips() {
+  const q = (document.getElementById('tf-search')?.value || '').toLowerCase();
+  const country = document.getElementById('tf-country')?.value || '';
+  return state.trips.filter(t => {
+    if (q && !(t.name || '').toLowerCase().includes(q) && !(t.region || '').toLowerCase().includes(q) && !(t.country || '').toLowerCase().includes(q)) return false;
+    if (country && t.country !== country) return false;
+    return true;
+  });
+}
+
+function renderTripsMap(trips) {
+  const withCoords = trips.filter(t => typeof t.lat === 'number' && typeof t.lng === 'number');
+  const note = document.getElementById('trips-map-note');
+  const missing = trips.length - withCoords.length;
+  if (missing > 0) {
+    note.textContent = missing + (missing === 1 ? ' destination has' : ' destinations have') + ' no coordinates yet; they still appear in the list below.';
+  } else {
+    note.textContent = withCoords.length ? '' : 'Add coordinates to plot destinations on the map.';
+  }
+  if (!state.tripsMap) {
+    const start = withCoords.length ? [withCoords[0].lat, withCoords[0].lng] : [20, 0];
+    const zoom = withCoords.length ? 5 : 2;
+    state.tripsMap = L.map('trips-map', { scrollWheelZoom: false, zoomControl: false }).setView(start, zoom);
+    L.control.zoom({ position: 'topright' }).addTo(state.tripsMap);
+    if (CARTO_API_KEY) {
+      L.tileLayer(
+        'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?key=' + encodeURIComponent(CARTO_API_KEY),
+        { attribution: '&copy; OSM &copy; CARTO', maxZoom: 19 }
+      ).addTo(state.tripsMap);
+    } else {
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap',
+        maxZoom: 19
+      }).addTo(state.tripsMap);
+    }
+  }
+  Object.values(state.tripMarkerById).forEach(m => {
+    if (m && state.tripsMap) state.tripsMap.removeLayer(m);
+  });
+  state.tripMarkers = [];
+  state.tripMarkerById = {};
+  withCoords.forEach(t => {
+    const color = t.status === 'visited' ? '#000000' : '#5167f4';
+    const m = L.circleMarker([t.lat, t.lng], { radius: 7, color, fillColor: color, fillOpacity: 0.9, weight: 0 }).addTo(state.tripsMap);
+    const loc = [t.region, t.country].filter(Boolean).join(', ');
+    let popup = '<strong>' + esc(t.name) + '</strong>';
+    if (loc) popup += '<br/>' + esc(loc);
+    if (t.source_url) popup += '<br/><a href="' + esc(t.source_url) + '" target="_blank" rel="noreferrer">Reel</a>';
+    m.bindPopup(popup);
+    state.tripMarkers.push(m);
+    state.tripMarkerById[t.id] = m;
+  });
+  if (withCoords.length > 1) {
+    const bounds = L.latLngBounds(withCoords.map(t => [t.lat, t.lng]));
+    state.tripsMap.fitBounds(bounds, { padding: [24, 24] });
+  } else if (withCoords.length === 1) {
+    state.tripsMap.setView([withCoords[0].lat, withCoords[0].lng], 8);
+  }
+}
+
+function focusTripOnMap(id) {
+  const marker = state.tripMarkerById[id];
+  if (!marker || !state.tripsMap) {
+    activateTab('trips');
+    return;
+  }
+  activateTab('trips');
+  setTimeout(() => {
+    state.tripsMap.invalidateSize();
+    renderTripsMap(filteredTrips());
+    const refreshed = state.tripMarkerById[id] || marker;
+    state.tripsMap.setView(refreshed.getLatLng(), Math.max(state.tripsMap.getZoom(), 8), { animate: true });
+    refreshed.openPopup();
+  }, 120);
+}
+
+function tripRow(t) {
+  const hasCoords = typeof t.lat === 'number' && typeof t.lng === 'number';
+  const thumb = rowPreview(t, t.name);
+  const meta = [t.region, t.country].filter(Boolean).join(' · ');
+  const visited = t.status === 'visited';
+  const chip = visited && t.visit_date ? '<span class="chip done">' + esc(t.visit_date) + '</span>' : '';
+  const focusable = hasCoords ? ' trip-row is-focusable' : ' trip-row';
+  return '<li class="row' + focusable + '" data-id="' + t.id + '"' + (hasCoords ? ' data-action="focus-trip"' : '') + '>' +
+    thumb +
+    '<div class="row-main">' +
+      '<div class="row-title"><span class="name">' + esc(t.name) + '</span>' + chip + '</div>' +
+      (meta ? '<div class="row-meta">' + esc(meta) + '</div>' : '') +
+      (t.notes ? '<div class="row-meta">' + esc(String(t.notes).slice(0, 120)) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:flex;align-items:center;gap:4px">' +
+      '<div class="row-actions">' +
+        (t.source_url ? '<a class="icon-btn" href="' + esc(t.source_url) + '" target="_blank" rel="noreferrer" title="Reel" aria-label="Reel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></a>' : '') +
+        '<button class="icon-btn" data-action="edit-trip" data-id="' + t.id + '" title="Edit" aria-label="Edit">' + EDIT_SVG + '</button>' +
+        '<button class="icon-btn danger" data-action="delete-trip" data-id="' + t.id + '" title="Delete" aria-label="Delete">' + TRASH_SVG + '</button>' +
+      '</div>' +
+      '<button class="check' + (visited ? ' on' : '') + '" data-action="toggle-trip" data-id="' + t.id + '" title="' + (visited ? 'Mark want to go' : 'Mark visited') + '" aria-label="Toggle visited">' + CHECK_SVG + '</button>' +
+    '</div></li>';
+}
+
+function renderTrips() {
+  const list = filteredTrips();
+  const allowedIds = new Set(list.map(t => t.id));
+  const groups = (state.tripsGrouped || []).map(country => ({
+    name: country.name,
+    regions: country.regions.map(region => ({
+      name: region.name,
+      items: region.items.filter(t => allowedIds.has(t.id))
+    })).filter(r => r.items.length)
+  })).filter(c => c.regions.length);
+
+  const root = document.getElementById('trips-grouped');
+  if (!groups.length) {
+    root.innerHTML = '<div class="empty">No trip ideas yet. Send travel reels to mooyoung.save on Instagram.</div>';
+  } else {
+    root.innerHTML = groups.map(country => {
+      const countryTotal = country.regions.reduce((sum, r) => sum + r.items.length, 0);
+      const regionHtml = country.regions.map(region =>
+        '<div class="trip-region">' +
+          '<div class="trip-region-head">' + esc(region.name) + ' · ' + region.items.length + '</div>' +
+          '<ul class="ruled">' + region.items.map(tripRow).join('') + '</ul>' +
+        '</div>'
+      ).join('');
+      return '<section class="trip-country">' +
+        '<div class="trip-country-head"><h2>' + esc(country.name) + '</h2><span class="col-side">' + countryTotal + '</span></div>' +
+        regionHtml +
+      '</section>';
+    }).join('');
+    wireThumbImages(root);
+  }
+  renderTripsMap(list);
+}
+
 function inboxReelTitle(row) {
   try {
     const reels = JSON.parse(row.reels_json || '[]');
@@ -1082,6 +1288,7 @@ function renderInbox() {
       ? '<button class="btn btn-primary btn-sm" data-action="reprocess-inbox" data-id="' + row.id + '">Retry sort</button>' +
         '<button class="btn btn-sm" data-action="promote-place" data-id="' + row.id + '">Add as place</button>' +
         '<button class="btn btn-sm" data-action="promote-food" data-id="' + row.id + '">Add as food</button>' +
+        '<button class="btn btn-sm" data-action="promote-trip" data-id="' + row.id + '">Add as trip</button>' +
         '<button class="btn btn-sm" data-action="dismiss-inbox" data-id="' + row.id + '">Dismiss</button>'
       : '<span class="row-meta">Status: ' + esc(row.result_status) + '</span>';
     return '<div class="inbox-item' + (processing ? ' is-processing' : '') + '">' +
@@ -1101,13 +1308,17 @@ async function reload(opts) {
   const dlg = document.getElementById('edit-dialog');
   const dialogOpen = preserveUi && dlg && dlg.open;
 
-  const [places, foods, inbox] = await Promise.all([
+  const [places, foods, trips, tripsGrouped, inbox] = await Promise.all([
     api('/api/places'),
     api('/api/foods'),
+    api('/api/trips'),
+    api('/api/trips/grouped'),
     api('/api/inbox'),
   ]);
   state.places = places;
   state.foods = foods;
+  state.trips = trips;
+  state.tripsGrouped = tripsGrouped;
   state.inbox = inbox;
   renderStats();
   if (state.filtersBuilt && preserveUi) {
@@ -1119,6 +1330,13 @@ async function reload(opts) {
     state.filtersBuilt = true;
     renderPlaces();
     renderFoods();
+  }
+  if (state.tripFiltersBuilt && preserveUi) {
+    renderTrips();
+  } else {
+    buildTripFilters();
+    state.tripFiltersBuilt = true;
+    renderTrips();
   }
   renderInbox();
   if (activeTab) activateTab(activeTab);
@@ -1171,6 +1389,12 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.classList.add('active');
     document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
     if (btn.dataset.tab === 'places' && state.map) setTimeout(() => state.map.invalidateSize(), 80);
+    if (btn.dataset.tab === 'trips' && state.tripsMap) {
+      setTimeout(() => {
+        state.tripsMap.invalidateSize();
+        renderTripsMap(filteredTrips());
+      }, 80);
+    }
   });
 });
 
@@ -1213,6 +1437,17 @@ document.getElementById('add-place-btn').onclick = () => {
   );
 };
 
+document.getElementById('add-trip-btn').onclick = () => {
+  openDialog('Add destination',
+    '<label>Name<input name="name" required /></label>' +
+    '<label>Country<input name="country" /></label>' +
+    '<label>Region<input name="region" /></label>' +
+    '<label>Notes<textarea name="notes"></textarea></label>' +
+    '<label>Added by<select name="added_by"><option>Pat</option><option>Miyu</option></select></label>',
+    data => api('/api/trips', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+  );
+};
+
 document.getElementById('add-food-btn').onclick = () => {
   openDialog('Add food',
     '<label>Name<input name="name" required /></label>' +
@@ -1240,6 +1475,13 @@ document.body.addEventListener('click', async (ev) => {
       await api('/api/foods/' + id, { method: 'DELETE' });
       await reload();
     }
+  } else if (action === 'delete-trip') {
+    if (confirm('Delete this destination?')) {
+      await api('/api/trips/' + id, { method: 'DELETE' });
+      await reload();
+    }
+  } else if (action === 'focus-trip') {
+    focusTripOnMap(id);
   } else if (action === 'toggle-place') {
     const p = state.places.find(x => x.id === id);
     const status = p.status === 'visited' ? 'want_to_go' : 'visited';
@@ -1256,6 +1498,16 @@ document.body.addEventListener('click', async (ev) => {
     const status = f.status === 'tried' ? 'want_to_go' : 'tried';
     await api('/api/foods/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
     await reload();
+  } else if (action === 'toggle-trip') {
+    const t = state.trips.find(x => x.id === id);
+    const status = t.status === 'visited' ? 'want_to_go' : 'visited';
+    let extra = {};
+    if (status === 'visited') {
+      const notes = prompt('Visit notes (optional)');
+      extra = { visit_notes: notes || null, visit_date: new Date().toISOString().slice(0,10) };
+    }
+    await api('/api/trips/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, ...extra }) });
+    await reload();
   } else if (action === 'edit-place') {
     const p = state.places.find(x => x.id === id);
     openDialog('Edit place',
@@ -1270,6 +1522,15 @@ document.body.addEventListener('click', async (ev) => {
       '<label>Name<input name="name" value="' + esc(f.name) + '" required /></label>' +
       '<label>Notes<textarea name="notes">' + esc(f.notes || '') + '</textarea></label>',
       data => api('/api/foods/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
+    );
+  } else if (action === 'edit-trip') {
+    const t = state.trips.find(x => x.id === id);
+    openDialog('Edit destination',
+      '<label>Name<input name="name" value="' + esc(t.name) + '" required /></label>' +
+      '<label>Country<input name="country" value="' + esc(t.country || '') + '" /></label>' +
+      '<label>Region<input name="region" value="' + esc(t.region || '') + '" /></label>' +
+      '<label>Notes<textarea name="notes">' + esc(t.notes || '') + '</textarea></label>',
+      data => api('/api/trips/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
     );
   } else if (action === 'reprocess-inbox') {
     await api('/api/inbox/' + id, {
@@ -1302,6 +1563,26 @@ document.body.addEventListener('click', async (ev) => {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ promote_food: { name, category: extraction.category || 'Dish to try', notes: row.text } })
+    });
+    await reload();
+  } else if (action === 'promote-trip') {
+    const row = state.inbox.find(x => x.id === id);
+    let extraction = {};
+    try { extraction = JSON.parse(row.extraction_json || '{}').trip || {}; } catch (e) {}
+    const fallbackName = (inboxReelTitle(row) || row.text || '').split('\\n')[0].slice(0, 80);
+    const name = prompt('Destination name', extraction.name || fallbackName || '');
+    if (!name) return;
+    await api('/api/inbox/' + id, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        promote_trip: {
+          name,
+          country: extraction.country,
+          region: extraction.region,
+          notes: row.text
+        }
+      })
     });
     await reload();
   } else if (action === 'dismiss-inbox') {
