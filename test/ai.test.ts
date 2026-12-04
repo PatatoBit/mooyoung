@@ -70,6 +70,27 @@ describe("fallbackExtraction", () => {
       "unclear",
     );
   });
+
+  it("detects trip destinations from travel hints", () => {
+    const result = fallbackExtraction({
+      reelTitles: ["5 days in Hokkaido travel guide"],
+      reelUrls: ["https://www.instagram.com/reel/TRIP123/"],
+    });
+    expect(result.kind).toBe("trip");
+    expect(result.trip?.name).toContain("Hokkaido");
+    expect(result.trip?.country).toBe("Japan");
+    expect(result.trip?.region).toBe("Hokkaido");
+  });
+
+  it("prefers trip over food when travel hints dominate", () => {
+    const result = fallbackExtraction({
+      reelTitles: ["Hidden gems in Chiang Mai | Thailand travel"],
+      reelUrls: [],
+    });
+    expect(result.kind).toBe("trip");
+    expect(result.trip?.country).toBe("Thailand");
+    expect(result.trip?.region).toBe("Chiang Mai");
+  });
 });
 
 describe("runExtraction", () => {

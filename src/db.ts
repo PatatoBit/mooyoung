@@ -2,6 +2,7 @@ import type { Env } from "./env";
 
 export type PlaceStatus = "want_to_go" | "visited";
 export type FoodStatus = "want_to_go" | "tried";
+export type TripStatus = "want_to_go" | "visited";
 export type AddedBy = "Pat" | "Miyu";
 export type InboxResultStatus =
   | "added"
@@ -31,6 +32,25 @@ export interface PlaceRow {
   visit_rating: string | null;
   visit_notes: string | null;
   notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TripRow {
+  id: number;
+  name: string;
+  country: string | null;
+  region: string | null;
+  notes: string | null;
+  source_url: string | null;
+  image_url: string | null;
+  lat: number | null;
+  lng: number | null;
+  status: TripStatus;
+  added_by: AddedBy | null;
+  added_date: string | null;
+  visit_date: string | null;
+  visit_notes: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -77,6 +97,19 @@ export async function findPlaceByName(
     )
     .bind(name)
     .first<PlaceRow>();
+  return row ?? null;
+}
+
+export async function findTripByName(
+  db: D1Database,
+  name: string,
+): Promise<TripRow | null> {
+  const row = await db
+    .prepare(
+      `SELECT * FROM trips WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1`,
+    )
+    .bind(name)
+    .first<TripRow>();
   return row ?? null;
 }
 
@@ -208,6 +241,36 @@ export async function insertPlace(
   return Number(result.meta.last_row_id);
 }
 
+export async function insertTrip(
+  db: D1Database,
+  data: Omit<TripRow, "id" | "created_at" | "updated_at">,
+): Promise<number> {
+  const result = await db
+    .prepare(
+      `INSERT INTO trips (
+        name, country, region, notes, source_url, image_url, lat, lng,
+        status, added_by, added_date, visit_date, visit_notes, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+    )
+    .bind(
+      data.name,
+      data.country,
+      data.region,
+      data.notes,
+      data.source_url,
+      data.image_url,
+      data.lat,
+      data.lng,
+      data.status,
+      data.added_by,
+      data.added_date,
+      data.visit_date,
+      data.visit_notes,
+    )
+    .run();
+  return Number(result.meta.last_row_id);
+}
+
 export async function insertFood(
   db: D1Database,
   data: Omit<FoodRow, "id" | "created_at" | "updated_at">,
@@ -241,6 +304,13 @@ export async function listPlaces(db: D1Database): Promise<PlaceRow[]> {
   const { results } = await db
     .prepare(`SELECT * FROM places ORDER BY id ASC`)
     .all<PlaceRow>();
+  return results ?? [];
+}
+
+export async function listTrips(db: D1Database): Promise<TripRow[]> {
+  const { results } = await db
+    .prepare(`SELECT * FROM trips ORDER BY id ASC`)
+    .all<TripRow>();
   return results ?? [];
 }
 
@@ -279,6 +349,7 @@ export interface InboxPollMeta {
   latest_created_at: string | null;
   place_count: number;
   food_count: number;
+  trip_count: number;
   needs_review_count: number;
   processing: InboxProcessingRow[];
 }
@@ -292,6 +363,7 @@ export async function getInboxPollMeta(db: D1Database): Promise<InboxPollMeta> {
         (SELECT created_at FROM inbox_events ORDER BY id DESC LIMIT 1) AS latest_created_at,
         (SELECT COUNT(*) FROM places) AS place_count,
         (SELECT COUNT(*) FROM foods) AS food_count,
+        (SELECT COUNT(*) FROM trips) AS trip_count,
         (SELECT COUNT(*) FROM inbox_events WHERE result_status = 'needs_review') AS needs_review_count`,
     )
     .first<{
@@ -300,6 +372,7 @@ export async function getInboxPollMeta(db: D1Database): Promise<InboxPollMeta> {
       latest_created_at: string | null;
       place_count: number;
       food_count: number;
+      trip_count: number;
       needs_review_count: number;
     }>();
 
@@ -319,6 +392,7 @@ export async function getInboxPollMeta(db: D1Database): Promise<InboxPollMeta> {
     latest_created_at: summary?.latest_created_at ?? null,
     place_count: summary?.place_count ?? 0,
     food_count: summary?.food_count ?? 0,
+    trip_count: summary?.trip_count ?? 0,
     needs_review_count: summary?.needs_review_count ?? 0,
     processing: results ?? [],
   };
@@ -327,6 +401,13 @@ export async function getInboxPollMeta(db: D1Database): Promise<InboxPollMeta> {
 export async function getPlace(db: D1Database, id: number): Promise<PlaceRow | null> {
   return (
     (await db.prepare(`SELECT * FROM places WHERE id = ?`).bind(id).first<PlaceRow>()) ??
+    null
+  );
+}
+
+export async function getTrip(db: D1Database, id: number): Promise<TripRow | null> {
+  return (
+    (await db.prepare(`SELECT * FROM trips WHERE id = ?`).bind(id).first<TripRow>()) ??
     null
   );
 }
@@ -340,6 +421,11 @@ export async function getFood(db: D1Database, id: number): Promise<FoodRow | nul
 
 export async function deletePlace(db: D1Database, id: number): Promise<boolean> {
   const result = await db.prepare(`DELETE FROM places WHERE id = ?`).bind(id).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function deleteTrip(db: D1Database, id: number): Promise<boolean> {
+  const result = await db.prepare(`DELETE FROM trips WHERE id = ?`).bind(id).run();
   return (result.meta.changes ?? 0) > 0;
 }
 
@@ -391,6 +477,46 @@ export async function patchPlace(
     .bind(...values)
     .run();
   return getPlace(db, id);
+}
+
+export async function patchTrip(
+  db: D1Database,
+  id: number,
+  fields: Record<string, unknown>,
+): Promise<TripRow | null> {
+  const allowed = new Set([
+    "name",
+    "country",
+    "region",
+    "notes",
+    "source_url",
+    "image_url",
+    "lat",
+    "lng",
+    "status",
+    "added_by",
+    "added_date",
+    "visit_date",
+    "visit_notes",
+  ]);
+  const sets: string[] = ["updated_at = datetime('now')"];
+  const values: unknown[] = [];
+  for (const [key, val] of Object.entries(fields)) {
+    if (!allowed.has(key)) {
+      continue;
+    }
+    sets.push(`${key} = ?`);
+    values.push(val);
+  }
+  if (sets.length === 1) {
+    return getTrip(db, id);
+  }
+  values.push(id);
+  await db
+    .prepare(`UPDATE trips SET ${sets.join(", ")} WHERE id = ?`)
+    .bind(...values)
+    .run();
+  return getTrip(db, id);
 }
 
 export async function patchFood(

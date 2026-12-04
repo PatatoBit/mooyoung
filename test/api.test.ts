@@ -24,12 +24,39 @@ describe("REST API", () => {
       latest_inbox_id: number | null;
       place_count: number;
       food_count: number;
+      trip_count: number;
       processing: unknown[];
     };
     expect(typeof meta.processing_count).toBe("number");
     expect(Array.isArray(meta.processing)).toBe(true);
     expect(typeof meta.place_count).toBe("number");
     expect(typeof meta.food_count).toBe("number");
+    expect(typeof meta.trip_count).toBe("number");
+  });
+
+  it("GET /api/trips and grouped returns trip list", async () => {
+    const fullEnv = env as unknown as Env;
+    const insert = await fullEnv.DB.prepare(
+      `INSERT INTO trips (name, country, region, status, added_by, added_date)
+       VALUES (?, ?, ?, 'want_to_go', 'Pat', '2026-12-03')`,
+    )
+      .bind("API Test Alpine Lake", "Switzerland", "Swiss Alps")
+      .run();
+    const id = Number(insert.meta.last_row_id);
+
+    const listRes = await SELF.fetch("https://example.com/api/trips");
+    const trips = (await listRes.json()) as { id: number; name: string }[];
+    expect(trips.some((t) => t.id === id)).toBe(true);
+
+    const groupedRes = await SELF.fetch("https://example.com/api/trips/grouped");
+    const grouped = (await groupedRes.json()) as {
+      name: string;
+      regions: { name: string; items: { id: number }[] }[];
+    }[];
+    const swiss = grouped.find((g) => g.name === "Switzerland");
+    expect(swiss?.regions.some((r) => r.items.some((i) => i.id === id))).toBe(
+      true,
+    );
   });
 
   it("PATCH /api/inbox/:id reprocess sorts a stuck food reel", async () => {

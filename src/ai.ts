@@ -1,6 +1,12 @@
 import type { Env } from "./env";
 
-export type ExtractionKind = "place" | "food" | "both" | "unclear" | "non_food";
+export type ExtractionKind =
+  | "place"
+  | "food"
+  | "trip"
+  | "both"
+  | "unclear"
+  | "non_food";
 
 export interface PlaceExtraction {
   name?: string;
@@ -19,31 +25,47 @@ export interface FoodExtraction {
   notes?: string;
 }
 
+export interface TripExtraction {
+  name?: string;
+  country?: string;
+  region?: string;
+  notes?: string;
+  lat?: number;
+  lng?: number;
+}
+
 export interface ExtractionResult {
   kind: ExtractionKind;
   place?: PlaceExtraction;
   food?: FoodExtraction;
+  trip?: TripExtraction;
   pipeline_error?: string;
 }
 
-const EXTRACTION_PROMPT = `You extract restaurant and food information from Instagram DM / reel captions about food.
+const EXTRACTION_PROMPT = `You extract restaurant, food, and travel destination information from Instagram DM / reel captions.
 Captions may be Thai, English, Japanese, Korean, or mixed, with emojis and hashtags.
 Reply with ONLY valid JSON, no markdown, matching this schema:
 {
-  "kind": "place" | "food" | "both" | "unclear" | "non_food",
+  "kind": "place" | "food" | "trip" | "both" | "unclear" | "non_food",
   "place": { "name", "area", "city", "cuisine", "price_level", "notes" } or null,
-  "food": { "name", "category": "Dish to try" | "Recipe", "cuisine", "restaurant_name", "notes" } or null
+  "food": { "name", "category": "Dish to try" | "Recipe", "cuisine", "restaurant_name", "notes" } or null,
+  "trip": { "name", "country", "region", "notes", "lat", "lng" } or null
 }
 Rules:
-- Prefer classifying food content over "unclear". This list is for restaurants and dishes.
 - Use a short clean name (first line of the caption, without hashtags/emojis when possible).
+- Trip ideas, travel destinations, attractions, scenic spots, cities, islands, itineraries, places to visit → kind "trip" with trip object.
+- For trip.region use prefecture, province, state, island, or area labels like Kansai, Hokkaido, Chiang Mai, Swiss Alps.
+- Include trip.country when mentioned or strongly implied.
+- Include lat/lng only when the caption or location clearly states coordinates; otherwise omit.
 - Dish / recipe / cooking / menu / street food / cafe food → kind "food".
 - Restaurant / cafe / buffet / named venue → kind "place".
+- "both" only when the reel clearly combines a named restaurant venue and a specific dish.
 - category must be exactly "Dish to try" or "Recipe".
 - Never invent ratings, prices in numbers, or map URLs.
 - Leave unknown fields out or use null.
-- Only use "non_food" when clearly unrelated to eating out or cooking.
-- Use "unclear" only when there is truly no food or place signal at all.
+- Do not classify travel-only reels as food or restaurant.
+- Only use "non_food" when clearly unrelated to eating, venues, or travel.
+- Use "unclear" only when there is truly no food, place, or trip signal.
 `;
 
 export function parseExtractionJson(raw: string): ExtractionResult | null {
@@ -69,6 +91,7 @@ function normalizeExtraction(result: ExtractionResult): void {
   const kinds: ExtractionKind[] = [
     "place",
     "food",
+    "trip",
     "both",
     "unclear",
     "non_food",
@@ -81,6 +104,12 @@ function normalizeExtraction(result: ExtractionResult): void {
   }
   if (result.food?.name) {
     result.food.name = cleanCandidateName(result.food.name) || result.food.name;
+  }
+  if (result.trip?.name) {
+    result.trip.name = cleanCandidateName(result.trip.name) || result.trip.name;
+  }
+  if (result.trip) {
+    normalizeTripCoords(result.trip);
   }
   if (result.food?.category) {
     const c = String(result.food.category);
@@ -122,12 +151,29 @@ const RECIPE_HINT_RE =
 const FOOD_HINT_RE =
   /(food|dish|menu|noodle|pasta|ramen|sushi|tuna|beef|pork|chicken|dessert|street food|มาม่า|ต้มยำ|อร่อย|เมนู|อาหาร|กิน|ราเมน|ข้าว|หมี่|ก๋วยเตี๋ยว|#food|#recipe|#อร่อย|#เมนู)/i;
 
+const TRIP_HINT_RE =
+  /(travel|trip|itinerary|destination|places to visit|must visit|bucket list|sightseeing|attraction|scenic|national park|beach resort|island hop|day trip|city guide|things to do|hidden gem|ทริป|เที่ยว|ที่เที่ยว|แหล่งท่องเที่ยว|ไปเที่ยว|ญี่ปุ่น|เกาหลี|ไต้หวัน|สวิตเซอร์แลนด์|ฮอกไกโด|โอซาก้า|เกาะภูเก็ต|เชียงใหม่|#travel|#trip|#japan|#thailand)/i;
+
+function normalizeTripCoords(trip: TripExtraction): void {
+  if (trip.lat != null) {
+    const lat = Number(trip.lat);
+    trip.lat = Number.isFinite(lat) ? lat : undefined;
+  }
+  if (trip.lng != null) {
+    const lng = Number(trip.lng);
+    trip.lng = Number.isFinite(lng) ? lng : undefined;
+  }
+}
+
 function extractionHasOutcome(result: ExtractionResult): boolean {
   if (result.kind === "place" || result.kind === "both") {
     return Boolean(result.place?.name?.trim());
   }
   if (result.kind === "food") {
     return Boolean(result.food?.name?.trim());
+  }
+  if (result.kind === "trip") {
+    return Boolean(result.trip?.name?.trim());
   }
   return false;
 }
@@ -149,19 +195,31 @@ export function fallbackExtraction(input: {
     cleanCandidateName(input.text ?? "") ||
     cleanCandidateName(blob.split("\n")[0] ?? "");
 
-  const looksLikePrank = /textprank|prank|meme|outfit|travel vlog/i.test(blob);
+  const looksLikePrank = /textprank|prank|meme|outfit/i.test(blob);
   const restaurantHints = PLACE_HINT_RE.test(blob);
   const recipeHints = RECIPE_HINT_RE.test(blob);
   const foodHints = FOOD_HINT_RE.test(blob) || recipeHints;
+  const tripHints = TRIP_HINT_RE.test(blob);
 
   if (looksLikePrank && !recipeHints) {
     return { kind: "unclear" };
   }
 
-  if (restaurantHints && !recipeHints && candidate) {
+  if (restaurantHints && !recipeHints && !tripHints && candidate) {
     return {
       kind: "place",
       place: { name: candidate, notes: input.text?.slice(0, 500) },
+    };
+  }
+
+  if (tripHints && !recipeHints && !restaurantHints && candidate) {
+    return {
+      kind: "trip",
+      trip: {
+        name: candidate,
+        notes: input.text?.slice(0, 500),
+        ...inferTripLocationFromBlob(blob),
+      },
     };
   }
 
@@ -180,6 +238,16 @@ export function fallbackExtraction(input: {
   // (not a short DM like "lol") is worth saving as a dish to try.
   const reelTitleName = cleanCandidateName(input.reelTitles[0] ?? "");
   if (reelTitleName && reelTitleName.length >= 8 && !looksLikePrank) {
+    if (tripHints && !foodHints) {
+      return {
+        kind: "trip",
+        trip: {
+          name: reelTitleName,
+          notes: input.text,
+          ...inferTripLocationFromBlob(blob),
+        },
+      };
+    }
     return {
       kind: "food",
       food: {
@@ -191,6 +259,44 @@ export function fallbackExtraction(input: {
   }
 
   return { kind: "unclear" };
+}
+
+const COUNTRY_PATTERNS: { re: RegExp; country: string }[] = [
+  { re: /\b(japan|tokyo|osaka|kyoto|hokkaido|kansai|ญี่ปุ่น)\b/i, country: "Japan" },
+  { re: /\b(korea|seoul|busan|เกาหลี)\b/i, country: "South Korea" },
+  { re: /\b(taiwan|taipei|ไต้หวัน)\b/i, country: "Taiwan" },
+  { re: /\b(thailand|bangkok|chiang mai|phuket|เชียงใหม่|ภูเก็ต)\b/i, country: "Thailand" },
+  { re: /\b(switzerland|swiss alps|สวิตเซอร์แลนด์)\b/i, country: "Switzerland" },
+  { re: /\b(france|paris)\b/i, country: "France" },
+  { re: /\b(italy|rome|florence|venice)\b/i, country: "Italy" },
+];
+
+const REGION_PATTERNS: { re: RegExp; region: string }[] = [
+  { re: /\b(hokkaido|ฮอกไกโด)\b/i, region: "Hokkaido" },
+  { re: /\b(kansai)\b/i, region: "Kansai" },
+  { re: /\b(osaka|โอซาก้า)\b/i, region: "Osaka" },
+  { re: /\b(kyoto)\b/i, region: "Kyoto" },
+  { re: /\b(chiang mai|เชียงใหม่)\b/i, region: "Chiang Mai" },
+  { re: /\b(swiss alps)\b/i, region: "Swiss Alps" },
+  { re: /\b(phuket|ภูเก็ต)\b/i, region: "Phuket" },
+];
+
+function inferTripLocationFromBlob(blob: string): Pick<TripExtraction, "country" | "region"> {
+  let country: string | undefined;
+  let region: string | undefined;
+  for (const entry of COUNTRY_PATTERNS) {
+    if (entry.re.test(blob)) {
+      country = entry.country;
+      break;
+    }
+  }
+  for (const entry of REGION_PATTERNS) {
+    if (entry.re.test(blob)) {
+      region = entry.region;
+      break;
+    }
+  }
+  return { country, region };
 }
 
 export async function runExtraction(

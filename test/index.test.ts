@@ -17,6 +17,10 @@ describe("MooYoung worker", () => {
     expect(html).toContain('id="processing-banner"');
     expect(html).toContain('data-action="reprocess-inbox"');
     expect(html).toContain("Retry sort");
+    expect(html).toContain('data-tab="trips"');
+    expect(html).toContain('id="panel-trips"');
+    expect(html).toContain('id="trips-map"');
+    expect(html).toContain('data-action="promote-trip"');
     expect(html).toContain("tickInboxPoll");
     expect(html).toContain("PROCESSING_STALE_MS");
   });
