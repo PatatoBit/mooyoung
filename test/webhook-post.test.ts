@@ -134,6 +134,17 @@ describe("sender lookup and allowlist", () => {
     expect(lookupUrl).toBe(
       "https://graph.facebook.com/v27.0/sender-1?fields=username",
     );
+    const skipLog = logSpy.mock.calls.find(
+      (c) =>
+        typeof c[0] === "string" &&
+        c[0].includes('"event":"mooyoung_event_skipped"'),
+    );
+    expect(skipLog).toBeDefined();
+    expect(JSON.parse(skipLog![0] as string)).toMatchObject({
+      reason: "sender_not_allowed",
+      hasText: true,
+      attachmentTypes: [],
+    });
     logSpy.mockRestore();
   });
 
@@ -180,12 +191,14 @@ describe("sender lookup and allowlist", () => {
     logSpy.mockRestore();
   });
 
-  it("ignores plain text DMs with no reel", async () => {
-    mockFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ username: "patato.jpeg" }), {
-        status: 200,
-      }),
-    );
+  it("replies reel-only for plain text DMs with no reel", async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ username: "patato.jpeg" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
 
     const mid = "m-plain-" + Date.now();
     const payload = {
@@ -213,17 +226,35 @@ describe("sender lookup and allowlist", () => {
     );
     expect(mooyoungLogs).toHaveLength(0);
 
+    const skipLog = logSpy.mock.calls.find(
+      (c) =>
+        typeof c[0] === "string" &&
+        c[0].includes('"event":"mooyoung_event_skipped"'),
+    );
+    expect(JSON.parse(skipLog![0] as string)).toMatchObject({
+      reason: "no_reel",
+      hasText: true,
+      attachmentTypes: [],
+    });
+
     const replyCalls = mockFetch.mock.calls.filter((c) =>
       String(c[0]).includes("/messages"),
     );
-    expect(replyCalls).toHaveLength(0);
+    expect(replyCalls).toHaveLength(1);
+    expect(JSON.parse((replyCalls[0][1] as RequestInit).body as string)).toEqual(
+      {
+        recipient: { id: "sender-plain" },
+        message: { text: "เซฟได้แค่รีลนะงับ" },
+        reply_to: { mid },
+      },
+    );
 
     const row = await baseEnv.DB.prepare(
-      `SELECT id FROM inbox_events WHERE message_id = ?`,
+      `SELECT result_status FROM inbox_events WHERE message_id = ?`,
     )
       .bind(mid)
-      .first();
-    expect(row).toBeNull();
+      .first<{ result_status: string }>();
+    expect(row?.result_status).toBe("ignored");
     logSpy.mockRestore();
   });
 });
@@ -414,12 +445,15 @@ describe("saved DM reply", () => {
     logSpy.mockRestore();
   });
 
-  it("does not send reply for plain text with no reel", async () => {
-    mockFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ username: "patato.jpeg" }), {
-        status: 200,
-      }),
-    );
+  it("sends reel-only reply for plain text with no reel", async () => {
+    const mid = "m-text-" + Date.now();
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ username: "patato.jpeg" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
 
     const payload = {
       entry: [
@@ -429,7 +463,7 @@ describe("saved DM reply", () => {
             {
               sender: { id: "s-text" },
               recipient: { id: "bot-1" },
-              message: { mid: "m-text-" + Date.now(), text: "save this place" },
+              message: { mid, text: "save this place" },
             },
           ],
         },
@@ -437,6 +471,50 @@ describe("saved DM reply", () => {
     };
 
     vi.spyOn(console, "log").mockImplementation(() => {});
+    await processWebhookPayload(baseEnv, payload);
+
+    const replyCalls = mockFetch.mock.calls.filter((c) =>
+      String(c[0]).includes("/messages"),
+    );
+    expect(replyCalls).toHaveLength(1);
+    expect(JSON.parse((replyCalls[0][1] as RequestInit).body as string).message.text).toBe(
+      "เซฟได้แค่รีลนะงับ",
+    );
+  });
+
+  it("does not send reel-only reply twice for the same message_id", async () => {
+    const mid = "m-noreel-dup-" + Date.now();
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ username: "patato.jpeg" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+
+    const payload = {
+      entry: [
+        {
+          id: "bot-1",
+          messaging: [
+            {
+              sender: { id: "s-text-dup" },
+              recipient: { id: "bot-1" },
+              message: {
+                mid,
+                attachments: [{ type: "share", payload: { url: "https://instagram.com/p/ABC/" } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await processWebhookPayload(baseEnv, payload);
+
+    mockFetch.mockClear();
+    mockFetch.mockResolvedValue(new Response("{}", { status: 200 }));
     await processWebhookPayload(baseEnv, payload);
 
     const replyCalls = mockFetch.mock.calls.filter((c) =>
@@ -540,9 +618,19 @@ describe("saved DM reply", () => {
       ],
     };
 
-    vi.spyOn(console, "log").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     await processWebhookPayload(baseEnv, payload);
     expect(mockFetch).not.toHaveBeenCalled();
+    const skipLog = logSpy.mock.calls.find(
+      (c) =>
+        typeof c[0] === "string" &&
+        c[0].includes('"event":"mooyoung_event_skipped"'),
+    );
+    expect(JSON.parse(skipLog![0] as string)).toMatchObject({
+      reason: "not_message",
+      hasText: true,
+    });
+    logSpy.mockRestore();
   });
 
   it("does not send reply for non-allowlisted sender", async () => {

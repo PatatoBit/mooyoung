@@ -3,6 +3,9 @@ export const DEFAULT_INSTAGRAM_GRAPH_BASE_URL =
 
 export const MOOYOUNG_SAVED_REPLY_TEXT = "เซฟให้แล้วงับ";
 
+/** Cute Thai reply when an allowed sender DMs something that isn't a reel. */
+export const MOOYOUNG_REEL_ONLY_REPLY_TEXT = "เซฟได้แค่รีลนะงับ";
+
 const SAVED_REPLY_BACKOFF_MS = [250, 500, 1000] as const;
 
 export interface SendMooyoungSavedReplyParams {
@@ -11,6 +14,8 @@ export interface SendMooyoungSavedReplyParams {
   messageId?: string;
   accessToken: string;
   graphBaseUrl?: string;
+  /** Override reply text; defaults to {@link MOOYOUNG_SAVED_REPLY_TEXT}. */
+  text?: string;
   /** Injectable for tests; defaults to setTimeout-based delay. */
   delayMs?: (ms: number) => Promise<void>;
 }
@@ -38,12 +43,15 @@ export async function sendMooyoungSavedReply(
     messageId,
     accessToken,
     graphBaseUrl,
+    text = MOOYOUNG_SAVED_REPLY_TEXT,
     delayMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = params;
 
   if (!accessToken?.trim() || !recipientIgId?.trim()) {
     return;
   }
+
+  const replyText = text.trim() || MOOYOUNG_SAVED_REPLY_TEXT;
 
   const base = (graphBaseUrl ?? DEFAULT_INSTAGRAM_GRAPH_BASE_URL).replace(
     /\/$/,
@@ -58,7 +66,7 @@ export async function sendMooyoungSavedReply(
       reply_to?: { mid: string };
     } = {
       recipient: { id: senderIgsid },
-      message: { text: MOOYOUNG_SAVED_REPLY_TEXT },
+      message: { text: replyText },
     };
     if (
       withReplyTo &&
