@@ -299,6 +299,81 @@ function inferTripLocationFromBlob(blob: string): Pick<TripExtraction, "country"
   return { country, region };
 }
 
+/**
+ * Active Workers AI text model for caption extraction.
+ * `@cf/meta/llama-3.1-8b-instruct` was deprecated (AiError 5028); this
+ * `@cf/meta/llama-3.3-70b-instruct-fp8-fast` variant remains in the catalog
+ * and supports the same messages / JSON prompt flow.
+ */
+export const EXTRACTION_MODEL =
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast" as const;
+
+/** Normalize Workers AI response shapes into text (or an already-parsed object). */
+export function extractAiResponseText(response: unknown): string {
+  if (typeof response === "string") {
+    return response;
+  }
+  if (response == null) {
+    return "";
+  }
+  if (typeof response !== "object") {
+    return String(response);
+  }
+
+  const obj = response as Record<string, unknown>;
+
+  // Already a parsed extraction object.
+  if (typeof obj.kind === "string") {
+    return JSON.stringify(obj);
+  }
+
+  if (typeof obj.response === "string") {
+    return obj.response;
+  }
+  if (obj.response != null && typeof obj.response === "object") {
+    return JSON.stringify(obj.response);
+  }
+
+  // OpenAI-compatible / choices[] shape.
+  const choices = obj.choices;
+  if (Array.isArray(choices) && choices.length > 0) {
+    const first = choices[0] as Record<string, unknown>;
+    if (typeof first?.text === "string") {
+      return first.text;
+    }
+    const message = first?.message as Record<string, unknown> | undefined;
+    if (typeof message?.content === "string") {
+      return message.content;
+    }
+    if (Array.isArray(message?.content)) {
+      return message.content
+        .map((part) => {
+          if (typeof part === "string") {
+            return part;
+          }
+          if (
+            part &&
+            typeof part === "object" &&
+            typeof (part as { text?: unknown }).text === "string"
+          ) {
+            return (part as { text: string }).text;
+          }
+          return "";
+        })
+        .join("");
+    }
+  }
+
+  if (typeof obj.result === "string") {
+    return obj.result;
+  }
+  if (obj.result != null && typeof obj.result === "object") {
+    return JSON.stringify(obj.result);
+  }
+
+  return JSON.stringify(response);
+}
+
 export async function runExtraction(
   env: Env,
   input: {
@@ -319,7 +394,7 @@ export async function runExtraction(
   let aiResult: ExtractionResult | null = null;
 
   try {
-    const response = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+    const response = await env.AI.run(EXTRACTION_MODEL, {
       messages: [
         { role: "system", content: EXTRACTION_PROMPT },
         { role: "user", content: userContent },
@@ -328,20 +403,19 @@ export async function runExtraction(
       temperature: 0.1,
     });
 
-    const text =
-      typeof response === "object" &&
-      response !== null &&
-      "response" in response
-        ? String((response as { response?: string }).response ?? "")
-        : JSON.stringify(response);
-
+    const text = extractAiResponseText(response);
     aiResult = parseExtractionJson(text);
     if (aiResult && extractionHasOutcome(aiResult)) {
       return aiResult;
     }
   } catch (err) {
     console.error(
-      JSON.stringify({ level: "error", msg: "ai_extraction_failed", err: String(err) }),
+      JSON.stringify({
+        level: "error",
+        msg: "ai_extraction_failed",
+        model: EXTRACTION_MODEL,
+        err: String(err),
+      }),
     );
   }
 
