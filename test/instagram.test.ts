@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_INSTAGRAM_GRAPH_BASE_URL,
-  MOOYOUNG_REEL_ONLY_REPLY_TEXT,
   lookupInstagramUsername,
   sendMooyoungSavedReply,
 } from "../src/instagram";
@@ -245,23 +244,5 @@ describe("sendMooyoungSavedReply", () => {
       accessToken: "",
     });
     expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it("sends custom text when provided", async () => {
-    mockFetch.mockResolvedValueOnce(new Response("{}", { status: 200 }));
-    vi.spyOn(console, "log").mockImplementation(() => {});
-
-    await sendMooyoungSavedReply({
-      recipientIgId: "bot-ig-custom",
-      senderIgsid: "sender",
-      messageId: "mid-custom",
-      accessToken: "tok",
-      text: MOOYOUNG_REEL_ONLY_REPLY_TEXT,
-    });
-
-    const body = JSON.parse(
-      (mockFetch.mock.calls[0][1] as RequestInit).body as string,
-    );
-    expect(body.message.text).toBe("เซฟได้แค่รีลนะงับ");
   });
 });

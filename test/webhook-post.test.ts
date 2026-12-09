@@ -191,14 +191,12 @@ describe("sender lookup and allowlist", () => {
     logSpy.mockRestore();
   });
 
-  it("replies reel-only for plain text DMs with no reel", async () => {
-    mockFetch
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ username: "patato.jpeg" }), {
-          status: 200,
-        }),
-      )
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+  it("skips plain text DMs with no reel: no reply, structured skip log", async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ username: "patato.jpeg" }), {
+        status: 200,
+      }),
+    );
 
     const mid = "m-plain-" + Date.now();
     const payload = {
@@ -236,25 +234,19 @@ describe("sender lookup and allowlist", () => {
       hasText: true,
       attachmentTypes: [],
     });
+    expect(skipLog![0] as string).not.toContain("just saying hi");
 
     const replyCalls = mockFetch.mock.calls.filter((c) =>
       String(c[0]).includes("/messages"),
     );
-    expect(replyCalls).toHaveLength(1);
-    expect(JSON.parse((replyCalls[0][1] as RequestInit).body as string)).toEqual(
-      {
-        recipient: { id: "sender-plain" },
-        message: { text: "เซฟได้แค่รีลนะงับ" },
-        reply_to: { mid },
-      },
-    );
+    expect(replyCalls).toHaveLength(0);
 
     const row = await baseEnv.DB.prepare(
       `SELECT result_status FROM inbox_events WHERE message_id = ?`,
     )
       .bind(mid)
       .first<{ result_status: string }>();
-    expect(row?.result_status).toBe("ignored");
+    expect(row).toBeNull();
     logSpy.mockRestore();
   });
 });
@@ -445,82 +437,91 @@ describe("saved DM reply", () => {
     logSpy.mockRestore();
   });
 
-  it("sends reel-only reply for plain text with no reel", async () => {
-    const mid = "m-text-" + Date.now();
-    mockFetch
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ username: "patato.jpeg" }), {
-          status: 200,
-        }),
-      )
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
-
-    const payload = {
-      entry: [
-        {
-          id: "bot-1",
-          messaging: [
+  it("does not reply for plain text, shared post, or other non-reels", async () => {
+    const stamp = Date.now();
+    const cases: Array<{
+      mid: string;
+      message: Record<string, unknown>;
+      expectHasText: boolean;
+      expectAttachmentTypes: string[];
+    }> = [
+      {
+        mid: `m-text-${stamp}`,
+        message: { mid: `m-text-${stamp}`, text: "save this place" },
+        expectHasText: true,
+        expectAttachmentTypes: [],
+      },
+      {
+        mid: `m-share-${stamp}`,
+        message: {
+          mid: `m-share-${stamp}`,
+          attachments: [
             {
-              sender: { id: "s-text" },
-              recipient: { id: "bot-1" },
-              message: { mid, text: "save this place" },
+              type: "share",
+              payload: { url: "https://instagram.com/p/ABC/" },
             },
           ],
         },
-      ],
-    };
+        expectHasText: false,
+        expectAttachmentTypes: ["share"],
+      },
+      {
+        mid: `m-photo-${stamp}`,
+        message: {
+          mid: `m-photo-${stamp}`,
+          attachments: [
+            { type: "image", payload: { url: "https://cdn.example/a.jpg" } },
+          ],
+        },
+        expectHasText: false,
+        expectAttachmentTypes: ["image"],
+      },
+    ];
 
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    await processWebhookPayload(baseEnv, payload);
-
-    const replyCalls = mockFetch.mock.calls.filter((c) =>
-      String(c[0]).includes("/messages"),
-    );
-    expect(replyCalls).toHaveLength(1);
-    expect(JSON.parse((replyCalls[0][1] as RequestInit).body as string).message.text).toBe(
-      "เซฟได้แค่รีลนะงับ",
-    );
-  });
-
-  it("does not send reel-only reply twice for the same message_id", async () => {
-    const mid = "m-noreel-dup-" + Date.now();
-    mockFetch
-      .mockResolvedValueOnce(
+    for (const testCase of cases) {
+      mockFetch.mockReset();
+      mockFetch.mockResolvedValueOnce(
         new Response(JSON.stringify({ username: "patato.jpeg" }), {
           status: 200,
         }),
-      )
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+      );
 
-    const payload = {
-      entry: [
-        {
-          id: "bot-1",
-          messaging: [
-            {
-              sender: { id: "s-text-dup" },
-              recipient: { id: "bot-1" },
-              message: {
-                mid,
-                attachments: [{ type: "share", payload: { url: "https://instagram.com/p/ABC/" } }],
+      const payload = {
+        entry: [
+          {
+            id: "bot-1",
+            messaging: [
+              {
+                sender: { id: `s-noreel-${testCase.mid}` },
+                recipient: { id: "bot-1" },
+                message: testCase.message,
               },
-            },
-          ],
-        },
-      ],
-    };
+            ],
+          },
+        ],
+      };
 
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    await processWebhookPayload(baseEnv, payload);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      await processWebhookPayload(baseEnv, payload);
 
-    mockFetch.mockClear();
-    mockFetch.mockResolvedValue(new Response("{}", { status: 200 }));
-    await processWebhookPayload(baseEnv, payload);
+      const replyCalls = mockFetch.mock.calls.filter((c) =>
+        String(c[0]).includes("/messages"),
+      );
+      expect(replyCalls).toHaveLength(0);
 
-    const replyCalls = mockFetch.mock.calls.filter((c) =>
-      String(c[0]).includes("/messages"),
-    );
-    expect(replyCalls).toHaveLength(0);
+      const skipLog = logSpy.mock.calls.find(
+        (c) =>
+          typeof c[0] === "string" &&
+          c[0].includes('"event":"mooyoung_event_skipped"'),
+      );
+      expect(JSON.parse(skipLog![0] as string)).toMatchObject({
+        reason: "no_reel",
+        hasText: testCase.expectHasText,
+        attachmentTypes: testCase.expectAttachmentTypes,
+      });
+      logSpy.mockRestore();
+      clearUsernameCacheForTests();
+    }
   });
 
   it("uses entry.id when recipient.id is missing", async () => {
