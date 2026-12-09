@@ -1,17 +1,12 @@
 import { verifyHubSignature256 } from "./crypto";
-import { insertInboxIfNew, updateInboxEvent } from "./db";
-import { parseAllowedUsernames, isUsernameAllowed, usernameToAddedBy, type Env } from "./env";
+import { parseAllowedUsernames, isUsernameAllowed, type Env } from "./env";
 import {
   buildNormalizedEvent,
   hasReelToSave,
   isProcessableMessageEvent,
 } from "./extract";
 import { processNormalizedEvent } from "./pipeline";
-import {
-  lookupInstagramUsername,
-  MOOYOUNG_REEL_ONLY_REPLY_TEXT,
-  sendMooyoungSavedReply,
-} from "./instagram";
+import { lookupInstagramUsername } from "./instagram";
 import type { MessagingEvent, WebhookPayload } from "./types";
 
 const usernameCache = new Map<string, string>();
@@ -68,50 +63,6 @@ export async function handleWebhookPost(
   return new Response("OK", { status: 200 });
 }
 
-async function replyReelOnlyOnce(
-  env: Env,
-  params: {
-    senderId: string;
-    messageId: string;
-    username: string;
-    recipientIgId: string;
-    normalized: ReturnType<typeof buildNormalizedEvent>;
-  },
-): Promise<void> {
-  const addedBy = usernameToAddedBy(params.username);
-  if (!addedBy) {
-    return;
-  }
-
-  const inbox = await insertInboxIfNew(env.DB, {
-    message_id: params.normalized.message_id,
-    sender_id: params.normalized.sender_id,
-    sender_username: params.normalized.sender_username,
-    added_by: addedBy,
-    text: params.normalized.text,
-    reels_json: JSON.stringify(params.normalized.reels),
-    attachments_json: JSON.stringify(params.normalized.attachments),
-  });
-
-  // message_id already seen — never reply twice.
-  if (!inbox.inserted) {
-    return;
-  }
-
-  if (inbox.id != null) {
-    await updateInboxEvent(env.DB, inbox.id, { result_status: "ignored" });
-  }
-
-  await sendMooyoungSavedReply({
-    recipientIgId: params.recipientIgId,
-    senderIgsid: params.senderId,
-    messageId: params.messageId,
-    accessToken: env.INSTAGRAM_ACCESS_TOKEN,
-    graphBaseUrl: env.INSTAGRAM_GRAPH_BASE_URL,
-    text: MOOYOUNG_REEL_ONLY_REPLY_TEXT,
-  });
-}
-
 export async function processWebhookPayload(
   env: Env,
   payload: WebhookPayload,
@@ -145,19 +96,9 @@ export async function processWebhookPayload(
       }
 
       const normalized = buildNormalizedEvent(event, username);
-      // Only save reels — non-reel DMs get a short reply (once per message_id).
+      // Only save and reply to reel DMs — ignore plain text / non-reel shares.
       if (!hasReelToSave(normalized)) {
         logSkippedEvent("no_reel", event);
-        const recipientIgId = event.recipient?.id ?? entry.id;
-        if (recipientIgId) {
-          await replyReelOnlyOnce(env, {
-            senderId: event.sender.id,
-            messageId: event.message.mid!,
-            username,
-            recipientIgId,
-            normalized,
-          });
-        }
         continue;
       }
 
