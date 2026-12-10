@@ -25,6 +25,8 @@ describe("MooYoung worker", () => {
     expect(html).toContain("PROCESSING_STALE_MS");
     expect(html).toContain('class="places-masonry"');
     expect(html).toContain('id="places-want"');
+    expect(html).toContain('class="foods-masonry"');
+    expect(html).toContain('id="foods-want"');
     expect(html).toContain("function cardPreview");
     expect(html).toContain("place-card-media");
   });
