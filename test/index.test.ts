@@ -23,6 +23,10 @@ describe("MooYoung worker", () => {
     expect(html).toContain('data-action="promote-trip"');
     expect(html).toContain("tickInboxPoll");
     expect(html).toContain("PROCESSING_STALE_MS");
+    expect(html).toContain('class="places-masonry"');
+    expect(html).toContain('id="places-want"');
+    expect(html).toContain("function cardPreview");
+    expect(html).toContain("place-card-media");
   });
 
   it("GET /webhook returns 403 without valid token in dev", async () => {
