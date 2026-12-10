@@ -245,6 +245,7 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
     }
     .trip-row.is-focusable { cursor: pointer; }
     .trip-row.is-focusable:hover .name { color: var(--accent); }
+    .trip-region .masonry { padding-top: 8px; }
     .off-map {
       font-size: 14px;
       line-height: 20px;
@@ -326,30 +327,24 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
     }
     .thumb img.is-loaded { opacity: 1; }
 
-    /* Places / Foods — Pinterest-style masonry cards */
+    /* Shared Pinterest-style masonry (Places, Foods, Trips, Inbox) */
     #panel-places .board,
     #panel-foods .board {
       grid-template-columns: 1fr;
       gap: 36px;
     }
-    .places-masonry,
-    .foods-masonry {
+    .masonry {
       list-style: none;
       margin: 0;
       padding: 14px 0 0;
       column-count: 2;
       column-gap: 14px;
     }
-    @media (max-width: 420px) {
-      .foods-masonry { column-count: 1; }
-    }
     @media (min-width: 720px) {
-      .places-masonry { column-count: 3; column-gap: 16px; }
-      .foods-masonry { column-count: 2; column-gap: 16px; }
+      .masonry { column-count: 3; column-gap: 16px; }
     }
     @media (min-width: 1100px) {
-      .places-masonry { column-count: 4; column-gap: 18px; }
-      .foods-masonry { column-count: 2; column-gap: 18px; }
+      .masonry { column-count: 4; column-gap: 18px; }
     }
     .place-card {
       break-inside: avoid;
@@ -425,13 +420,31 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       justify-content: flex-start;
     }
     .place-card .check { flex-shrink: 0; margin-top: 1px; }
-    .places-masonry > .empty,
-    .foods-masonry > .empty {
+    .masonry > .empty {
       column-span: all;
       border-bottom: 0;
       min-height: 72px;
       padding: 18px 0;
     }
+    .place-card .inbox-actions {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .place-card .inbox-status {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-soft);
+      font-size: 12px;
+      line-height: 18px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .place-card .inbox-status.needs_review,
+    .place-card .inbox-status.error { color: var(--danger); background: rgba(205, 44, 84, 0.08); }
+    .place-card .inbox-status.processing { color: var(--ink); }
     .place-card.place-card-processing {
       opacity: 0.75;
       pointer-events: none;
@@ -561,16 +574,7 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       font-size: 13px;
     }
 
-    /* Inbox */
-    .inbox-item {
-      border-bottom: 1px solid var(--line);
-      padding: 14px 0;
-    }
-    .inbox-item p {
-      margin: 6px 0 0;
-      font-size: 15px;
-      line-height: 22px;
-    }
+    /* Inbox (legacy list styles kept minimal; cards use .place-card) */
     .inbox-actions {
       display: flex;
       flex-wrap: wrap;
@@ -747,7 +751,7 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       font-weight: 700;
       letter-spacing: 0.12em;
     }
-    .inbox-item.is-processing { opacity: 0.92; }
+    .place-card.is-processing { opacity: 0.92; }
   </style>
 </head>
 <body>
@@ -790,14 +794,14 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
             <h2 class="col-title">Want to go</h2>
             <span class="col-side" id="want-count">0</span>
           </div>
-          <ul class="places-masonry" id="places-want"></ul>
+          <ul class="masonry" id="places-want"></ul>
         </div>
         <div>
           <div class="col-head">
             <h2 class="col-title">Visited</h2>
             <span class="col-side" id="visited-count">0</span>
           </div>
-          <ul class="places-masonry" id="places-visited"></ul>
+          <ul class="masonry" id="places-visited"></ul>
         </div>
       </div>
       <div class="toolbar">
@@ -813,14 +817,14 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
             <h2 class="col-title">Want to try</h2>
             <span class="col-side" id="food-want-count">0</span>
           </div>
-          <ul class="foods-masonry" id="foods-want"></ul>
+          <ul class="masonry" id="foods-want"></ul>
         </div>
         <div>
           <div class="col-head">
             <h2 class="col-title">Tried</h2>
             <span class="col-side" id="food-tried-count">0</span>
           </div>
-          <ul class="foods-masonry" id="foods-tried"></ul>
+          <ul class="masonry" id="foods-tried"></ul>
         </div>
       </div>
       <div class="toolbar">
@@ -839,7 +843,7 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
     </section>
 
     <section id="panel-inbox" class="panel">
-      <div id="inbox-list"></div>
+      <ul class="masonry" id="inbox-list"></ul>
     </section>
   </div>
 
@@ -1328,25 +1332,26 @@ function focusTripOnMap(id) {
 
 function tripRow(t) {
   const hasCoords = typeof t.lat === 'number' && typeof t.lng === 'number';
-  const thumb = rowPreview(t, t.name);
+  const media = cardPreview(t, t.name);
   const meta = [t.region, t.country].filter(Boolean).join(' · ');
   const visited = t.status === 'visited';
   const chip = visited && t.visit_date ? '<span class="chip done">' + esc(t.visit_date) + '</span>' : '';
+  const regionChip = t.region ? ' <span class="city-badge">' + esc(t.region) + '</span>' : '';
   const focusable = hasCoords ? ' trip-row is-focusable' : ' trip-row';
-  return '<li class="row' + focusable + '" data-id="' + t.id + '"' + (hasCoords ? ' data-action="focus-trip"' : '') + '>' +
-    thumb +
-    '<div class="row-main">' +
-      '<div class="row-title"><span class="name">' + esc(t.name) + '</span>' + chip + '</div>' +
+  return '<li class="place-card' + focusable + '" data-id="' + t.id + '"' + (hasCoords ? ' data-action="focus-trip"' : '') + '>' +
+    media +
+    '<div class="place-card-body">' +
+      '<div class="place-card-head">' +
+        '<div class="place-card-title"><span class="name">' + esc(t.name) + '</span>' + chip + regionChip + '</div>' +
+        '<button class="check' + (visited ? ' on' : '') + '" data-action="toggle-trip" data-id="' + t.id + '" title="' + (visited ? 'Mark want to go' : 'Mark visited') + '" aria-label="Toggle visited">' + CHECK_SVG + '</button>' +
+      '</div>' +
       (meta ? '<div class="row-meta">' + esc(meta) + '</div>' : '') +
       (t.notes ? '<div class="row-meta">' + esc(String(t.notes).slice(0, 120)) + '</div>' : '') +
-    '</div>' +
-    '<div style="display:flex;align-items:center;gap:4px">' +
-      '<div class="row-actions">' +
+      '<div class="row-actions place-card-actions">' +
         (t.source_url ? '<a class="icon-btn" href="' + esc(t.source_url) + '" target="_blank" rel="noreferrer" title="Reel" aria-label="Reel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></a>' : '') +
         '<button class="icon-btn" data-action="edit-trip" data-id="' + t.id + '" title="Edit" aria-label="Edit">' + EDIT_SVG + '</button>' +
         '<button class="icon-btn danger" data-action="delete-trip" data-id="' + t.id + '" title="Delete" aria-label="Delete">' + TRASH_SVG + '</button>' +
       '</div>' +
-      '<button class="check' + (visited ? ' on' : '') + '" data-action="toggle-trip" data-id="' + t.id + '" title="' + (visited ? 'Mark want to go' : 'Mark visited') + '" aria-label="Toggle visited">' + CHECK_SVG + '</button>' +
     '</div></li>';
 }
 
@@ -1355,41 +1360,37 @@ function renderTrips() {
   const allowedIds = new Set(list.map(t => t.id));
   const groups = (state.tripsGrouped || []).map(country => ({
     name: country.name,
-    regions: country.regions.map(region => ({
-      name: region.name,
-      items: region.items.filter(t => allowedIds.has(t.id))
-    })).filter(r => r.items.length)
-  })).filter(c => c.regions.length);
+    items: country.regions.flatMap(region => region.items.filter(t => allowedIds.has(t.id)))
+  })).filter(c => c.items.length);
 
   const root = document.getElementById('trips-grouped');
   if (!groups.length) {
-    root.innerHTML = '<div class="empty">No trip ideas yet. Send travel reels to mooyoung.save on Instagram.</div>';
+    root.innerHTML = '<ul class="masonry"><li class="empty">No trip ideas yet. Send travel reels to mooyoung.save on Instagram.</li></ul>';
   } else {
-    root.innerHTML = groups.map(country => {
-      const countryTotal = country.regions.reduce((sum, r) => sum + r.items.length, 0);
-      const regionHtml = country.regions.map(region =>
-        '<div class="trip-region">' +
-          '<div class="trip-region-head">' + esc(region.name) + ' · ' + region.items.length + '</div>' +
-          '<ul class="ruled">' + region.items.map(tripRow).join('') + '</ul>' +
-        '</div>'
-      ).join('');
-      return '<section class="trip-country">' +
-        '<div class="trip-country-head"><h2>' + esc(country.name) + '</h2><span class="col-side">' + countryTotal + '</span></div>' +
-        regionHtml +
-      '</section>';
-    }).join('');
+    root.innerHTML = groups.map(country =>
+      '<section class="trip-country">' +
+        '<div class="trip-country-head"><h2>' + esc(country.name) + '</h2><span class="col-side">' + country.items.length + '</span></div>' +
+        '<ul class="masonry">' + country.items.map(tripRow).join('') + '</ul>' +
+      '</section>'
+    ).join('');
     wireThumbImages(root);
   }
   renderTripsMap(list);
 }
 
+function inboxReels(row) {
+  try { return JSON.parse(row.reels_json || '[]'); } catch (e) { return []; }
+}
+
 function inboxReelTitle(row) {
-  try {
-    const reels = JSON.parse(row.reels_json || '[]');
-    const title = reels.find(r => r && r.title)?.title;
-    if (typeof title === 'string' && title.trim()) return title.trim();
-  } catch (e) {}
+  const title = inboxReels(row).find(r => r && r.title)?.title;
+  if (typeof title === 'string' && title.trim()) return title.trim();
   return '';
+}
+
+function inboxFirstReelUrl(row) {
+  const url = inboxReels(row).find(r => r && r.url)?.url;
+  return typeof url === 'string' ? url : '';
 }
 
 function inboxPreviewText(row) {
@@ -1399,10 +1400,49 @@ function inboxPreviewText(row) {
   return '(no text)';
 }
 
+function inboxCard(row) {
+  const previewText = inboxPreviewText(row);
+  const title = previewText.split('\\n')[0].slice(0, 100) || 'Inbox item';
+  const reelUrl = inboxFirstReelUrl(row);
+  const media = cardPreview({ source_url: reelUrl, image_url: null, name: title }, title);
+  const processing = row.result_status === 'processing';
+  const statusClass = 'inbox-status' + (row.result_status ? ' ' + esc(row.result_status) : '');
+  const meta = [
+    row.sender_username ? '@' + row.sender_username : '',
+    row.created_at || '',
+  ].filter(Boolean).join(' · ');
+  const reels = inboxReels(row);
+  const reelLinks = reels.map(r => r.url
+    ? '<a class="icon-btn" href="' + esc(r.url) + '" target="_blank" rel="noreferrer" title="Reel" aria-label="Reel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></a>'
+    : '').join('');
+  const actions = processing
+    ? '<span class="processing-badge"><span class="processing-dot"></span>Processing...</span>'
+    : row.result_status === 'needs_review' || row.result_status === 'error'
+    ? '<button class="btn btn-primary btn-sm" data-action="reprocess-inbox" data-id="' + row.id + '">Retry sort</button>' +
+      '<button class="btn btn-sm" data-action="promote-place" data-id="' + row.id + '">Add as place</button>' +
+      '<button class="btn btn-sm" data-action="promote-food" data-id="' + row.id + '">Add as food</button>' +
+      '<button class="btn btn-sm" data-action="promote-trip" data-id="' + row.id + '">Add as trip</button>' +
+      '<button class="btn btn-sm" data-action="dismiss-inbox" data-id="' + row.id + '">Dismiss</button>'
+    : '';
+  return '<li class="place-card' + (processing ? ' is-processing' : '') + '" data-id="' + row.id + '">' +
+    media +
+    '<div class="place-card-body">' +
+      '<div class="place-card-head">' +
+        '<div class="place-card-title"><span class="name">' + esc(title) + '</span>' +
+          (row.result_status ? '<span class="' + statusClass + '">' + esc(row.result_status.replace(/_/g, ' ')) + '</span>' : '') +
+        '</div>' +
+      '</div>' +
+      (meta ? '<div class="row-meta">' + esc(meta) + '</div>' : '') +
+      (previewText && previewText !== title ? '<div class="row-meta">' + esc(previewText.slice(0, 160)) + '</div>' : '') +
+      (reelLinks ? '<div class="row-actions place-card-actions">' + reelLinks + '</div>' : '') +
+      (actions ? '<div class="inbox-actions">' + actions + '</div>' : '') +
+    '</div></li>';
+}
+
 function renderInbox() {
   const el = document.getElementById('inbox-list');
   if (!state.inbox.length) {
-    el.innerHTML = '<div class="empty">No DMs yet. Send reels to mooyoung.save on Instagram.</div>';
+    el.innerHTML = '<li class="empty">No DMs yet. Send reels to mooyoung.save on Instagram.</li>';
     renderProcessingBanner();
     return;
   }
@@ -1416,26 +1456,8 @@ function renderInbox() {
   const actionable = sorted.filter(r => r.result_status === 'processing' || r.result_status === 'needs_review' || r.result_status === 'error');
   const done = sorted.filter(r => !actionable.includes(r));
   const rows = [...actionable, ...done];
-  el.innerHTML = rows.map(row => {
-    let reels = [];
-    try { reels = JSON.parse(row.reels_json || '[]'); } catch (e) {}
-    const reelLinks = reels.map(r => r.url ? '<a href="' + esc(r.url) + '" target="_blank" rel="noreferrer">Reel</a>' : '').join(' ');
-    const processing = row.result_status === 'processing';
-    const actions = processing
-      ? '<span class="processing-badge"><span class="processing-dot"></span>Processing...</span>'
-      : row.result_status === 'needs_review' || row.result_status === 'error'
-      ? '<button class="btn btn-primary btn-sm" data-action="reprocess-inbox" data-id="' + row.id + '">Retry sort</button>' +
-        '<button class="btn btn-sm" data-action="promote-place" data-id="' + row.id + '">Add as place</button>' +
-        '<button class="btn btn-sm" data-action="promote-food" data-id="' + row.id + '">Add as food</button>' +
-        '<button class="btn btn-sm" data-action="promote-trip" data-id="' + row.id + '">Add as trip</button>' +
-        '<button class="btn btn-sm" data-action="dismiss-inbox" data-id="' + row.id + '">Dismiss</button>'
-      : '<span class="row-meta">Status: ' + esc(row.result_status) + '</span>';
-    return '<div class="inbox-item' + (processing ? ' is-processing' : '') + '">' +
-      '<div class="row-meta">From @' + esc(row.sender_username) + ' · ' + esc(row.created_at) + '</div>' +
-      '<p>' + esc(inboxPreviewText(row)) + '</p>' +
-      (reelLinks ? '<div class="links">' + reelLinks + '</div>' : '') +
-      '<div class="inbox-actions">' + actions + '</div></div>';
-  }).join('');
+  el.innerHTML = rows.map(inboxCard).join('');
+  wireThumbImages(el);
   renderProcessingBanner();
 }
 

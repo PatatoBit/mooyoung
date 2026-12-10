@@ -23,11 +23,12 @@ describe("MooYoung worker", () => {
     expect(html).toContain('data-action="promote-trip"');
     expect(html).toContain("tickInboxPoll");
     expect(html).toContain("PROCESSING_STALE_MS");
-    expect(html).toContain('class="places-masonry"');
+    expect(html).toContain('class="masonry"');
     expect(html).toContain('id="places-want"');
-    expect(html).toContain('class="foods-masonry"');
     expect(html).toContain('id="foods-want"');
+    expect(html).toContain('id="inbox-list"');
     expect(html).toContain("function cardPreview");
+    expect(html).toContain("function inboxCard");
     expect(html).toContain("place-card-media");
   });
 
