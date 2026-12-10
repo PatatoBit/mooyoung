@@ -325,6 +325,116 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       transition: opacity 0.15s ease;
     }
     .thumb img.is-loaded { opacity: 1; }
+
+    /* Places — Pinterest-style masonry cards */
+    #panel-places .board {
+      grid-template-columns: 1fr;
+      gap: 36px;
+    }
+    .places-masonry {
+      list-style: none;
+      margin: 0;
+      padding: 14px 0 0;
+      column-count: 2;
+      column-gap: 14px;
+    }
+    @media (min-width: 720px) {
+      .places-masonry { column-count: 3; column-gap: 16px; }
+    }
+    @media (min-width: 1100px) {
+      .places-masonry { column-count: 4; column-gap: 18px; }
+    }
+    .place-card {
+      break-inside: avoid;
+      -webkit-column-break-inside: avoid;
+      page-break-inside: avoid;
+      display: block;
+      margin: 0 0 18px;
+    }
+    .place-card-media {
+      width: 100%;
+      border-radius: var(--radius-l);
+      overflow: hidden;
+      background: var(--surface-soft);
+      position: relative;
+    }
+    .place-card-media img {
+      width: 100%;
+      height: auto;
+      display: block;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    .place-card-media img.is-loaded { opacity: 1; }
+    .place-card-media.is-placeholder {
+      min-height: 168px;
+      aspect-ratio: 4 / 5;
+      display: grid;
+      place-items: center;
+      font-size: 28px;
+      line-height: 1;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background:
+        radial-gradient(120% 90% at 20% 10%, rgba(81, 103, 244, 0.12), transparent 55%),
+        linear-gradient(165deg, var(--surface-soft), var(--surface-mid));
+    }
+    .place-card-body {
+      padding: 10px 2px 2px;
+      min-width: 0;
+    }
+    .place-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .place-card-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+      font-size: 14px;
+      line-height: 18px;
+      font-weight: 500;
+    }
+    .place-card-title .name {
+      font-weight: 600;
+      font-size: 15px;
+      line-height: 20px;
+    }
+    .place-card .row-meta {
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .place-card-actions {
+      margin-top: 6px;
+      opacity: 1;
+      justify-content: flex-start;
+    }
+    .place-card .check { flex-shrink: 0; margin-top: 1px; }
+    .places-masonry > .empty {
+      column-span: all;
+      border-bottom: 0;
+      min-height: 72px;
+      padding: 18px 0;
+    }
+    .place-card.place-card-processing {
+      opacity: 0.75;
+      pointer-events: none;
+    }
+    .place-card-processing .place-card-media.is-placeholder {
+      min-height: 120px;
+      aspect-ratio: 1 / 1;
+      font-size: 18px;
+      letter-spacing: 0.16em;
+    }
+
     .row-main { min-width: 0; }
     .row-title {
       display: flex;
@@ -672,14 +782,14 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
             <h2 class="col-title">Want to go</h2>
             <span class="col-side" id="want-count">0</span>
           </div>
-          <ul class="ruled" id="places-want"></ul>
+          <ul class="places-masonry" id="places-want"></ul>
         </div>
         <div>
           <div class="col-head">
             <h2 class="col-title">Visited</h2>
             <span class="col-side" id="visited-count">0</span>
           </div>
-          <ul class="ruled" id="places-visited"></ul>
+          <ul class="places-masonry" id="places-visited"></ul>
         </div>
       </div>
       <div class="toolbar">
@@ -817,11 +927,13 @@ function renderProcessingBanner() {
 function processingPlaceholders() {
   return recentProcessingItems().map(row => {
     const handle = row.sender_username ? '@' + row.sender_username : 'Instagram';
-    return '<li class="row row-processing">' +
-      '<span class="thumb">···</span>' +
-      '<div class="row-main">' +
-        '<div class="row-title"><span class="name">New reel processing</span>' +
-          '<span class="processing-badge"><span class="processing-dot"></span>Processing</span></div>' +
+    return '<li class="place-card place-card-processing">' +
+      '<div class="place-card-media is-placeholder" aria-hidden="true">···</div>' +
+      '<div class="place-card-body">' +
+        '<div class="place-card-head">' +
+          '<div class="place-card-title"><span class="name">New reel processing</span>' +
+            '<span class="processing-badge"><span class="processing-dot"></span>Processing</span></div>' +
+        '</div>' +
         '<div class="row-meta">From ' + esc(handle) + '</div>' +
       '</div></li>';
   }).join('');
@@ -848,6 +960,12 @@ function initials(name) {
 
 function previewFallback(img) {
   const label = img.getAttribute('data-label') || '';
+  const media = img.closest('.place-card-media');
+  if (media) {
+    media.classList.add('is-placeholder');
+    media.textContent = initials(label);
+    return;
+  }
   const thumb = img.closest('.thumb');
   if (thumb) {
     thumb.textContent = initials(label);
@@ -858,23 +976,24 @@ function previewFallback(img) {
 
 function wireThumbImages(root) {
   if (!root) return;
+  const imgSel = '.thumb img, .place-card-media img';
   // load/error do not bubble; capture once per list so later src changes still fallback.
   if (root.dataset.imgWired !== '1') {
     root.dataset.imgWired = '1';
     root.addEventListener('load', (ev) => {
       const img = ev.target;
-      if (img && img.matches && img.matches('.thumb img')) {
+      if (img && img.matches && img.matches(imgSel)) {
         img.classList.add('is-loaded');
       }
     }, true);
     root.addEventListener('error', (ev) => {
       const img = ev.target;
-      if (img && img.matches && img.matches('.thumb img')) {
+      if (img && img.matches && img.matches(imgSel)) {
         previewFallback(img);
       }
     }, true);
   }
-  root.querySelectorAll('.thumb img').forEach((img) => {
+  root.querySelectorAll(imgSel).forEach((img) => {
     if (!img.complete) return;
     if (img.naturalWidth > 0) img.classList.add('is-loaded');
     else previewFallback(img);
@@ -1002,25 +1121,37 @@ function rowPreview(item, label) {
   return '<span class="thumb">' + esc(initials(label || item.name)) + '</span>';
 }
 
+function cardPreview(item, label) {
+  const text = label || item.name || '';
+  const labelAttr = ' data-label="' + esc(text) + '"';
+  if (item.image_url) {
+    return '<div class="place-card-media"><img src="' + esc(item.image_url) + '" alt="" loading="lazy"' + labelAttr + ' /></div>';
+  }
+  if (isInstagramSource(item.source_url)) {
+    return '<div class="place-card-media"><img src="/api/thumbnail?url=' + encodeURIComponent(item.source_url) + '" alt="" loading="lazy"' + labelAttr + ' /></div>';
+  }
+  return '<div class="place-card-media is-placeholder" aria-hidden="true">' + esc(initials(text)) + '</div>';
+}
+
 function placeRow(p) {
   const done = p.status === 'visited';
-  const thumb = rowPreview(p, p.name);
+  const media = cardPreview(p, p.name);
   const meta = [p.area, p.city, p.cuisine, p.price_level].filter(Boolean).join(' · ');
   const chip = done && p.visit_date ? '<span class="chip done">' + esc(p.visit_date) + '</span>' : '';
   const city = (!isBangkok(p.lat, p.lng) && p.city) ? ' <span class="city-badge">' + esc(p.city) + '</span>' : '';
-  return '<li class="row" data-id="' + p.id + '">' +
-    thumb +
-    '<div class="row-main">' +
-      '<div class="row-title"><span class="name">' + esc(p.name) + '</span>' + chip + city + '</div>' +
+  return '<li class="place-card" data-id="' + p.id + '">' +
+    media +
+    '<div class="place-card-body">' +
+      '<div class="place-card-head">' +
+        '<div class="place-card-title"><span class="name">' + esc(p.name) + '</span>' + chip + city + '</div>' +
+        '<button class="check' + (done ? ' on' : '') + '" data-action="toggle-place" data-id="' + p.id + '" title="' + (done ? 'Mark want to go' : 'Mark visited') + '" aria-label="Toggle visited">' + CHECK_SVG + '</button>' +
+      '</div>' +
       (meta ? '<div class="row-meta">' + esc(meta) + (p.rating ? ' · ' + esc(p.rating) + ' Google' : '') + '</div>' : '') +
-    '</div>' +
-    '<div style="display:flex;align-items:center;gap:4px">' +
-      '<div class="row-actions">' +
+      '<div class="row-actions place-card-actions">' +
         (p.maps_url ? '<a class="icon-btn" href="' + esc(p.maps_url) + '" target="_blank" rel="noreferrer" title="Maps" aria-label="Maps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></a>' : '') +
         '<button class="icon-btn" data-action="edit-place" data-id="' + p.id + '" title="Edit" aria-label="Edit">' + EDIT_SVG + '</button>' +
         '<button class="icon-btn danger" data-action="delete-place" data-id="' + p.id + '" title="Delete" aria-label="Delete">' + TRASH_SVG + '</button>' +
       '</div>' +
-      '<button class="check' + (done ? ' on' : '') + '" data-action="toggle-place" data-id="' + p.id + '" title="' + (done ? 'Mark want to go' : 'Mark visited') + '" aria-label="Toggle visited">' + CHECK_SVG + '</button>' +
     '</div></li>';
 }
 
