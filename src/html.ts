@@ -326,23 +326,30 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
     }
     .thumb img.is-loaded { opacity: 1; }
 
-    /* Places — Pinterest-style masonry cards */
-    #panel-places .board {
+    /* Places / Foods — Pinterest-style masonry cards */
+    #panel-places .board,
+    #panel-foods .board {
       grid-template-columns: 1fr;
       gap: 36px;
     }
-    .places-masonry {
+    .places-masonry,
+    .foods-masonry {
       list-style: none;
       margin: 0;
       padding: 14px 0 0;
       column-count: 2;
       column-gap: 14px;
     }
+    @media (max-width: 420px) {
+      .foods-masonry { column-count: 1; }
+    }
     @media (min-width: 720px) {
       .places-masonry { column-count: 3; column-gap: 16px; }
+      .foods-masonry { column-count: 2; column-gap: 16px; }
     }
     @media (min-width: 1100px) {
       .places-masonry { column-count: 4; column-gap: 18px; }
+      .foods-masonry { column-count: 2; column-gap: 18px; }
     }
     .place-card {
       break-inside: avoid;
@@ -418,7 +425,8 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
       justify-content: flex-start;
     }
     .place-card .check { flex-shrink: 0; margin-top: 1px; }
-    .places-masonry > .empty {
+    .places-masonry > .empty,
+    .foods-masonry > .empty {
       column-span: all;
       border-bottom: 0;
       min-height: 72px;
@@ -805,14 +813,14 @@ export function serveAppHtml(env: Pick<Env, "CARTO_API_KEY"> = {}): Response {
             <h2 class="col-title">Want to try</h2>
             <span class="col-side" id="food-want-count">0</span>
           </div>
-          <ul class="ruled" id="foods-want"></ul>
+          <ul class="foods-masonry" id="foods-want"></ul>
         </div>
         <div>
           <div class="col-head">
             <h2 class="col-title">Tried</h2>
             <span class="col-side" id="food-tried-count">0</span>
           </div>
-          <ul class="ruled" id="foods-tried"></ul>
+          <ul class="foods-masonry" id="foods-tried"></ul>
         </div>
       </div>
       <div class="toolbar">
@@ -1197,21 +1205,21 @@ function filteredFoods() {
 
 function foodRow(f) {
   const done = f.status === 'tried';
-  const thumb = rowPreview(f, f.name);
+  const media = cardPreview(f, f.name);
   const meta = [f.category, f.cuisine, f.restaurant_name ? 'At ' + f.restaurant_name : ''].filter(Boolean).join(' · ');
-  return '<li class="row">' +
-    thumb +
-    '<div class="row-main">' +
-      '<div class="row-title"><span class="name">' + esc(f.name) + '</span></div>' +
+  return '<li class="place-card" data-id="' + f.id + '">' +
+    media +
+    '<div class="place-card-body">' +
+      '<div class="place-card-head">' +
+        '<div class="place-card-title"><span class="name">' + esc(f.name) + '</span></div>' +
+        '<button class="check' + (done ? ' on' : '') + '" data-action="toggle-food" data-id="' + f.id + '" title="' + (done ? 'Want to try' : 'Mark tried') + '" aria-label="Toggle tried">' + CHECK_SVG + '</button>' +
+      '</div>' +
       (meta ? '<div class="row-meta">' + esc(meta) + '</div>' : '') +
-    '</div>' +
-    '<div style="display:flex;align-items:center;gap:4px">' +
-      '<div class="row-actions">' +
+      '<div class="row-actions place-card-actions">' +
         (f.source_url ? '<a class="icon-btn" href="' + esc(f.source_url) + '" target="_blank" rel="noreferrer" title="Source" aria-label="Source"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></a>' : '') +
         '<button class="icon-btn" data-action="edit-food" data-id="' + f.id + '" title="Edit" aria-label="Edit">' + EDIT_SVG + '</button>' +
         '<button class="icon-btn danger" data-action="delete-food" data-id="' + f.id + '" title="Delete" aria-label="Delete">' + TRASH_SVG + '</button>' +
       '</div>' +
-      '<button class="check' + (done ? ' on' : '') + '" data-action="toggle-food" data-id="' + f.id + '" title="' + (done ? 'Want to try' : 'Mark tried') + '" aria-label="Toggle tried">' + CHECK_SVG + '</button>' +
     '</div></li>';
 }
 
